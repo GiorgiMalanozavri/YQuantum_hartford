@@ -1,0 +1,7 @@
+bloqade-circuit>=0.14
+numpy
+pandas
+scipy
+matplotlib
+openpyxl
+jupyter

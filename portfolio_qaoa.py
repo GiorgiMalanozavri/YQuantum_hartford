@@ -1,368 +1,680 @@
 """
 YQuantum 2026 — Capgemini x The Hartford Challenge
 GOALCWRU Team
-Complete Portfolio Optimization Pipeline
+Improved end-to-end portfolio optimization pipeline
 """
 
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import itertools
 from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List
+import itertools
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 from scipy.optimize import minimize
+
 from bloqade import squin
 from bloqade.pyqrack import StackMemorySimulator
 
-# ================================================================
-# SECTION 1: DATA LOADING
-# ================================================================
-print("=" * 60)
-print("SECTION 1: Loading Data")
-print("=" * 60)
 
-xlsx = pd.ExcelFile('investment_dataset_full.xlsx')
-assets = pd.read_excel(xlsx, 'assets')
-cov_df = pd.read_excel(xlsx, 'covariance', index_col=0)
-corr_df = pd.read_excel(xlsx, 'correlation', index_col=0)
-scenarios = pd.read_excel(xlsx, 'scenarios')
+SEED = 2026
+SECTOR_ORDER = [
+    "Equities Intl",
+    "IG Credit",
+    "Equities US",
+    "HY Credit",
+    "Cash",
+    "Gov Bonds",
+    "Real Estate",
+    "Infrastructure",
+]
+LABEL_MAP = {
+    "Equities Intl": "EqIntl",
+    "IG Credit": "IGCr",
+    "Equities US": "EqUS",
+    "HY Credit": "HYCr",
+    "Cash": "Cash",
+    "Gov Bonds": "GovB",
+    "Real Estate": "RE",
+    "Infrastructure": "Infra",
+}
 
-print(f"Assets: {assets.shape}")
-print(f"Covariance: {cov_df.shape}")
-print(f"Scenarios: {scenarios.shape}")
 
-# ================================================================
-# SECTION 2: ASSET SELECTION (Sharpe Ratio)
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 2: Asset Selection via Sharpe Ratio")
-print("=" * 60)
+@dataclass
+class PortfolioSpace:
+    states: np.ndarray
+    bitstrings: List[str]
+    hamming_weights: np.ndarray
 
-risk_free = assets[assets['sector'] == 'Cash']['exp_return'].mean()
-assets['sharpe'] = (assets['exp_return'] - risk_free) / assets['volatility']
 
-print(f"Risk-free rate: {risk_free:.4f}")
-print("\nBest Sharpe per sector:")
-for sector in assets['sector'].unique():
-    subset = assets[assets['sector'] == sector].sort_values('sharpe', ascending=False)
-    best = subset.iloc[0]
-    print(f"  {sector:20s} | {best['asset_id']} | Sharpe: {best['sharpe']:.4f} | "
-          f"Return: {best['exp_return']:.4f} | Vol: {best['volatility']:.4f}")
+class ExactQAOA:
+    """Small exact simulator for deterministic QAOA training on 8 qubits."""
 
-selected_ids = ['A025', 'A043', 'A004', 'A047', 'A007', 'A018', 'A045', 'A038']
-selected = assets[assets['asset_id'].isin(selected_ids)].set_index('asset_id').loc[selected_ids]
+    def __init__(self, costs: np.ndarray, n_qubits: int):
+        self.costs = costs.astype(float)
+        self.n_qubits = n_qubits
+        self.dim = len(costs)
+        self.plus_state = np.ones(self.dim, dtype=complex) / np.sqrt(self.dim)
 
-mu = selected['exp_return'].values
-cov_matrix = cov_df.loc[selected_ids, selected_ids].values
-corr_matrix = corr_df.loc[selected_ids, selected_ids].values
+    def apply_rx_layer(self, state: np.ndarray, beta: float) -> np.ndarray:
+        cos_beta = np.cos(beta)
+        sin_beta = -1j * np.sin(beta)
+        out = state.copy()
+        for qubit in range(self.n_qubits):
+            out = out.reshape((2,) * self.n_qubits)
+            out = np.moveaxis(out, qubit, 0)
+            amp0 = out[0].copy()
+            amp1 = out[1].copy()
+            out[0] = cos_beta * amp0 + sin_beta * amp1
+            out[1] = sin_beta * amp0 + cos_beta * amp1
+            out = np.moveaxis(out, 0, qubit).reshape(-1)
+        return out
 
-n = 8
-labels = ['EqIntl', 'IGCr', 'EqUS', 'HYCr', 'Cash', 'GovB', 'RE', 'Infra']
+    def state_from_params(self, params: np.ndarray, p: int) -> np.ndarray:
+        gammas = params[:p]
+        betas = params[p:]
+        state = self.plus_state.copy()
+        for gamma, beta in zip(gammas, betas):
+            state *= np.exp(-1j * gamma * self.costs)
+            state = self.apply_rx_layer(state, beta)
+        return state
 
-# ================================================================
-# SECTION 3: CORRELATION HEATMAP
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 3: Correlation Heatmap")
-print("=" * 60)
+    def expected_cost(self, params: np.ndarray, p: int) -> float:
+        probabilities = np.abs(self.state_from_params(params, p)) ** 2
+        return float(np.dot(probabilities, self.costs))
 
-plt.figure(figsize=(8, 6))
-plt.imshow(corr_matrix, cmap='RdBu_r', vmin=-1, vmax=1)
-plt.colorbar(label='Correlation')
-plt.xticks(range(8), labels, rotation=45)
-plt.yticks(range(8), labels)
-plt.title('Correlation Between Selected Assets')
-for i in range(8):
-    for j in range(8):
-        plt.text(j, i, f'{corr_matrix[i,j]:.2f}', ha='center', va='center', fontsize=8)
-plt.tight_layout()
-plt.savefig('plots/correlation_heatmap.png', dpi=150)
-plt.close()
-print("Saved: plots/correlation_heatmap.png")
+    def probabilities(self, params: np.ndarray, p: int) -> np.ndarray:
+        return np.abs(self.state_from_params(params, p)) ** 2
 
-# ================================================================
-# SECTION 4: QUBO CONSTRUCTION
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 4: QUBO Construction")
-print("=" * 60)
 
-q_risk = 0.5
-budget = 4
-penalty = 0.01
+def print_section(title: str) -> None:
+    print("\n" + "=" * 72)
+    print(title)
+    print("=" * 72)
 
-Q = np.zeros((n, n))
-for i in range(n):
-    for j in range(n):
-        Q[i,j] += q_risk * cov_matrix[i,j]
-        if i != j:
-            Q[i,j] += 2 * penalty
-    Q[i,i] += -mu[i] + penalty * (1 - 2 * budget)
 
-print("QUBO matrix Q:")
-print(np.round(Q, 6))
+def normalize(values: np.ndarray) -> np.ndarray:
+    span = values.max() - values.min()
+    if np.isclose(span, 0.0):
+        return np.zeros_like(values, dtype=float)
+    return (values - values.min()) / span
 
-# ================================================================
-# SECTION 5: INSURANCE PENALTIES (4 Model Variants)
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 5: Insurance Penalties")
-print("=" * 60)
 
-capital_charges = selected['capital_charge'].values
-capital_norm = (capital_charges - capital_charges.min()) / (capital_charges.max() - capital_charges.min())
+def build_portfolio_space(n_qubits: int) -> PortfolioSpace:
+    states = np.array(list(itertools.product([0, 1], repeat=n_qubits)), dtype=int)
+    bitstrings = ["".join(map(str, row)) for row in states]
+    hamming_weights = states.sum(axis=1)
+    return PortfolioSpace(states=states, bitstrings=bitstrings, hamming_weights=hamming_weights)
 
-liquidity = selected['liquidity'].values
-liquidity_norm = (liquidity - liquidity.min()) / (liquidity.max() - liquidity.min())
-illiquidity_norm = 1 - liquidity_norm
 
-gamma_cap = 0.02
-eta_liq = 0.02
+def evaluate_states(
+    space: PortfolioSpace,
+    Q: np.ndarray,
+    mu: np.ndarray,
+    cov_matrix: np.ndarray,
+    labels: List[str],
+) -> List[Dict[str, object]]:
+    states_float = space.states.astype(float)
+    costs = np.einsum("bi,ij,bj->b", states_float, Q, states_float)
+    returns = np.einsum("bi,i->b", states_float, mu.astype(float))
+    risks_sq = np.einsum("bi,ij,bj->b", states_float, cov_matrix, states_float)
+    risks = np.sqrt(np.maximum(risks_sq, 0.0))
 
-print("Asset penalties:")
-for i in range(n):
-    print(f"  {labels[i]:8s} | Capital: {capital_charges[i]:.3f} (norm: {capital_norm[i]:.2f}) | "
-          f"Liquidity: {liquidity[i]} (illiq: {illiquidity_norm[i]:.2f})")
+    rows = []
+    for idx, bitstring in enumerate(space.bitstrings):
+        rows.append(
+            {
+                "bitstring": bitstring,
+                "num_selected": int(space.hamming_weights[idx]),
+                "cost": float(costs[idx]),
+                "port_return": float(returns[idx]),
+                "port_risk": float(risks[idx]),
+                "assets": [labels[j] for j, bit in enumerate(space.states[idx]) if bit == 1],
+            }
+        )
+    rows.sort(key=lambda row: row["cost"])
+    return rows
 
-models = {}
-for model_name, use_cap, use_liq in [('Base', False, False),
-                                       ('Capital', True, False),
-                                       ('Liquidity', False, True),
-                                       ('Both', True, True)]:
-    Q_model = np.zeros((n, n))
+
+def select_assets(
+    assets: pd.DataFrame,
+    cov_df: pd.DataFrame,
+    corr_df: pd.DataFrame,
+) -> Dict[str, object]:
+    risk_free = assets.loc[assets["sector"] == "Cash", "exp_return"].mean()
+    assets = assets.copy()
+    assets["sharpe"] = (assets["exp_return"] - risk_free) / assets["volatility"]
+
+    selected_ids = []
+    labels = []
+    selected_rows = []
+    for sector in SECTOR_ORDER:
+        best = assets.loc[assets["sector"] == sector].sort_values("sharpe", ascending=False).iloc[0]
+        selected_ids.append(best["asset_id"])
+        labels.append(LABEL_MAP[sector])
+        selected_rows.append(best)
+
+    selected = pd.DataFrame(selected_rows).set_index("asset_id").loc[selected_ids]
+    mu = selected["exp_return"].to_numpy(dtype=float)
+    cov_matrix = cov_df.loc[selected_ids, selected_ids].to_numpy(dtype=float)
+    corr_matrix = corr_df.loc[selected_ids, selected_ids].to_numpy(dtype=float)
+
+    return {
+        "assets": assets,
+        "risk_free": risk_free,
+        "selected_ids": selected_ids,
+        "selected": selected,
+        "mu": mu,
+        "cov_matrix": cov_matrix,
+        "corr_matrix": corr_matrix,
+        "labels": labels,
+    }
+
+
+def build_base_qubo(
+    mu: np.ndarray,
+    cov_matrix: np.ndarray,
+    q_risk: float,
+    diagonal_adjustment: np.ndarray | None = None,
+) -> np.ndarray:
+    Q = q_risk * cov_matrix.copy()
+    np.fill_diagonal(Q, np.diag(Q) - mu)
+    if diagonal_adjustment is not None:
+        np.fill_diagonal(Q, np.diag(Q) + diagonal_adjustment)
+    return Q
+
+
+def exact_feasible_portfolios(
+    space: PortfolioSpace,
+    Q: np.ndarray,
+    mu: np.ndarray,
+    cov_matrix: np.ndarray,
+    labels: List[str],
+    budget: int,
+) -> List[Dict[str, object]]:
+    rows = evaluate_states(space, Q, mu, cov_matrix, labels)
+    return [row for row in rows if row["num_selected"] == budget]
+
+
+def minimum_budget_penalty(space: PortfolioSpace, Q_base: np.ndarray, budget: int) -> float:
+    base_costs = np.einsum("bi,ij,bj->b", space.states, Q_base, space.states)
+    feasible_mask = space.hamming_weights == budget
+    feasible_best = float(base_costs[feasible_mask].min())
+
+    required = 0.0
+    for idx, base_cost in enumerate(base_costs):
+        gap = feasible_best - float(base_cost)
+        if gap <= 0:
+            continue
+        budget_gap = int(space.hamming_weights[idx] - budget)
+        if budget_gap == 0:
+            continue
+        required = max(required, gap / (budget_gap * budget_gap))
+
+    if required == 0.0:
+        return 0.0
+
+    # Small safety margin so the penalized optimum is strictly budget-feasible.
+    return required * 1.02 + 1e-9
+
+
+def add_budget_penalty(Q_base: np.ndarray, budget: int, penalty_strength: float) -> np.ndarray:
+    Q = Q_base.copy()
+    n = len(Q)
+
+    # Important: x^T Q x already counts i<j terms twice, so the symmetric
+    # off-diagonal entry for lambda * (sum x_i - B)^2 must be +lambda, not +2*lambda.
     for i in range(n):
-        for j in range(n):
-            Q_model[i,j] += q_risk * cov_matrix[i,j]
-            if i != j:
-                Q_model[i,j] += 2 * penalty
-        Q_model[i,i] += -mu[i] + penalty * (1 - 2 * budget)
-        if use_cap:
-            Q_model[i,i] += gamma_cap * capital_norm[i]
-        if use_liq:
-            Q_model[i,i] += eta_liq * illiquidity_norm[i]
+        Q[i, i] += penalty_strength * (1 - 2 * budget)
+    for i in range(n):
+        for j in range(i + 1, n):
+            Q[i, j] += penalty_strength
+            Q[j, i] += penalty_strength
+    return Q
 
-    best_cost = float('inf')
-    best_bs = None
-    for bits in itertools.product([0,1], repeat=n):
-        x = np.array(bits)
-        cost = x @ Q_model @ x
-        if cost < best_cost:
-            best_cost = cost
-            best_bs = ''.join(map(str, bits))
 
-    k = sum(int(b) for b in best_bs)
-    assets_in = [labels[j] for j in range(n) if best_bs[j] == '1']
-    models[model_name] = {'Q': Q_model, 'best_bs': best_bs, 'best_cost': best_cost, 'assets': assets_in}
-    print(f"\n{model_name:10s} | Optimal: {best_bs} K={k} | Cost: {best_cost:.6f}")
-    print(f"            Assets: {assets_in}")
+def qubo_to_ising(Q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    n = len(Q)
+    h = -0.5 * Q.sum(axis=1)
+    J = np.zeros((n, n), dtype=float)
+    for i in range(n):
+        for j in range(i + 1, n):
+            J[i, j] = 0.5 * Q[i, j]
+    return h, J
 
-# ================================================================
-# SECTION 6: CLASSICAL BRUTE FORCE (Base Model)
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 6: Classical Brute Force")
-print("=" * 60)
 
-results = []
-for bits in itertools.product([0, 1], repeat=n):
-    x = np.array(bits)
-    cost = x @ Q @ x
-    port_return = (x * mu).sum()
-    port_risk = np.sqrt(x @ cov_matrix @ x) if sum(bits) > 0 else 0
-    results.append({
-        'bitstring': ''.join(map(str, bits)),
-        'cost': cost,
-        'num_selected': sum(bits),
-        'port_return': port_return,
-        'port_risk': port_risk
-    })
+def choose_scale(Q: np.ndarray, target_max_rotation_deg: float = 155.0) -> float:
+    h, J = qubo_to_ising(Q)
+    max_coeff = max(np.max(np.abs(h)), np.max(np.abs(J)))
+    if np.isclose(max_coeff, 0.0):
+        return 1.0
+    target_radians = np.deg2rad(target_max_rotation_deg)
+    return target_radians / (2 * max_coeff)
 
-results.sort(key=lambda r: r['cost'])
 
-print("TOP 10 PORTFOLIOS:")
-for i, r in enumerate(results[:10]):
-    assets_in = [labels[j] for j in range(n) if r['bitstring'][j] == '1']
-    print(f"#{i+1:2d} | {r['bitstring']} | Cost: {r['cost']:.6f} | K={r['num_selected']} | "
-          f"Return: {r['port_return']:.4f} | Risk: {r['port_risk']:.4f} | {assets_in}")
-
-# Energy landscape
-all_costs = [r['cost'] for r in results]
-print(f"\nEnergy Landscape:")
-print(f"  Best: {min(all_costs):.6f}")
-print(f"  Gap 1->2: {results[1]['cost'] - results[0]['cost']:.6f}")
-print(f"  Gap ratio: {(results[1]['cost'] - results[0]['cost'])/(max(all_costs)-min(all_costs))*100:.2f}%")
-
-# ================================================================
-# SECTION 7: ISING CONVERSION + SCALING
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 7: Ising Conversion and QUBO Scaling")
-print("=" * 60)
-
-scale = 50
-Q_s = Q * scale
-
-h = np.zeros(n)
-for i in range(n):
-    h[i] = -(1/2) * sum(Q_s[i,j] for j in range(n))
-J = np.zeros((n, n))
-for i in range(n):
-    for j in range(i+1, n):
-        J[i,j] = Q_s[i,j] / 2
-
-print(f"Scale factor: {scale}")
-print(f"h values: {np.round(h, 4)}")
-print(f"Max RZ rotation at alpha=1: {2*max(abs(h)):.4f} rad = {np.degrees(2*max(abs(h))):.1f} degrees")
-print(f"Max RX rotation at alpha=1: {2*J.max():.4f} rad = {np.degrees(2*J.max()):.1f} degrees")
-
-# ================================================================
-# SECTION 8: BLOQADE QAOA
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 8: Bloqade QAOA")
-print("=" * 60)
-
-def make_qaoa(Q_scaled, gamma, beta):
+def make_bloqade_qaoa(Q_scaled: np.ndarray, gammas: List[float], betas: List[float]):
+    h, J = qubo_to_ising(Q_scaled)
     n = len(Q_scaled)
-    h_list = [-(1/2) * sum(Q_scaled[i,j] for j in range(n)) for i in range(n)]
-    edge_u, edge_v, edge_w = [], [], []
+    edge_u = []
+    edge_v = []
+    edge_w = []
     for i in range(n):
-        for j in range(i+1, n):
+        for j in range(i + 1, n):
+            if np.isclose(J[i, j], 0.0):
+                continue
             edge_u.append(i)
             edge_v.append(j)
-            edge_w.append(Q_scaled[i,j] / 2)
+            edge_w.append(float(J[i, j]))
     num_edges = len(edge_u)
+    h_list = h.tolist()
 
     @squin.kernel
     def qaoa_kernel():
         q = squin.qalloc(n)
         for i in range(n):
             squin.h(q[i])
-        for layer in range(len(gamma)):
-            for e in range(num_edges):
-                squin.h(q[edge_v[e]])
-                squin.cz(q[edge_u[e]], q[edge_v[e]])
-                squin.rx(2 * gamma[layer] * edge_w[e], q[edge_v[e]])
-                squin.cz(q[edge_u[e]], q[edge_v[e]])
-                squin.h(q[edge_v[e]])
+
+        for layer in range(len(gammas)):
+            gamma = gammas[layer]
+            beta = betas[layer]
+
+            for edge_id in range(num_edges):
+                u = edge_u[edge_id]
+                v = edge_v[edge_id]
+                weight = edge_w[edge_id]
+                squin.h(q[v])
+                squin.cz(q[u], q[v])
+                squin.rx(2 * gamma * weight, q[v])
+                squin.cz(q[u], q[v])
+                squin.h(q[v])
+
             for i in range(n):
-                squin.rz(2 * gamma[layer] * h_list[i], q[i])
+                squin.rz(2 * gamma * h_list[i], q[i])
+
             for i in range(n):
-                squin.rx(2 * beta[layer], q[i])
+                squin.rx(2 * beta, q[i])
+
         return squin.broadcast.measure(q)
+
     return qaoa_kernel
 
-# Test
-test = make_qaoa(Q_s, [0.5], [0.5])
-sim = StackMemorySimulator(min_qubits=8)
-task = sim.task(test)
-r = task.run()
-print(f"Bloqade test: {''.join(str(rv.value) for rv in r)}")
 
-# ================================================================
-# SECTION 9: QAOA OPTIMIZATION (p=1, 2, 3)
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 9: QAOA Optimization")
-print("=" * 60)
+def sample_bloqade_distribution(
+    Q_scaled: np.ndarray,
+    gammas: List[float],
+    betas: List[float],
+    shots: int,
+) -> Counter:
+    kernel = make_bloqade_qaoa(Q_scaled, gammas, betas)
+    simulator = StackMemorySimulator(min_qubits=len(Q_scaled))
+    task = simulator.task(kernel)
+    counts: Counter = Counter()
+    for _ in range(shots):
+        result = task.run()
+        bitstring = "".join(str(measurement.value) for measurement in result)
+        counts[bitstring] += 1
+    return counts
 
-cost_history = {}
-qaoa_results = {}
 
-for p in [1, 2, 3]:
-    print(f"\n--- Optimizing p={p} ---")
+def wrap_angles(params: np.ndarray, p: int) -> np.ndarray:
+    params = np.array(params, dtype=float)
+    params[:p] = np.mod(params[:p], 2 * np.pi)
+    params[p:] = np.mod(params[p:], np.pi)
+    return params
 
-    best_fun = float('inf')
-    best_params = None
-    best_hist = None
 
-    for trial in range(5):
-        history = []
+def interpolate_angles(previous_params: np.ndarray, p: int) -> np.ndarray:
+    prev_p = len(previous_params) // 2
+    prev_gammas = previous_params[:prev_p]
+    prev_betas = previous_params[prev_p:]
+    old_grid = np.linspace(0.0, 1.0, prev_p)
+    new_grid = np.linspace(0.0, 1.0, p)
+    gamma_seed = np.interp(new_grid, old_grid, prev_gammas)
+    beta_seed = np.interp(new_grid, old_grid, prev_betas)
+    return np.concatenate([gamma_seed, beta_seed])
 
-        def make_objective(n_layers, hist_ref):
-            def objective(params):
-                gamma = params[:n_layers].tolist()
-                beta = params[n_layers:].tolist()
-                kernel = make_qaoa(Q_s, gamma, beta)
-                sim = StackMemorySimulator(min_qubits=n)
-                task = sim.task(kernel)
-                total_cost = 0
-                shots = 300
-                for _ in range(shots):
-                    r = task.run()
-                    bs = ''.join(str(rv.value) for rv in r)
-                    x = np.array([int(c) for c in bs])
-                    total_cost += x @ Q_s @ x
-                avg = total_cost / shots
-                hist_ref.append(avg)
-                return avg
-            return objective
 
-        x0 = np.random.uniform(0, 2*np.pi, 2*p)
-        res = minimize(make_objective(p, history), x0, method='COBYLA',
-                       options={'maxiter': 150})
+def optimize_qaoa_exact(
+    exact_qaoa: ExactQAOA,
+    p_max: int,
+    rng: np.random.Generator,
+) -> Dict[int, Dict[str, object]]:
+    results: Dict[int, Dict[str, object]] = {}
 
-        if res.fun < best_fun:
-            best_fun = res.fun
-            best_params = res.x
-            best_hist = history.copy()
-            print(f"  Trial {trial+1}: {res.fun:.4f} (new best)")
+    for p in range(1, p_max + 1):
+        print(f"\n--- Deterministic QAOA optimization for p={p} ---")
+        bounds = [(0, 2 * np.pi)] * p + [(0, np.pi)] * p
+        candidates = []
 
-    cost_history[p] = best_hist
+        if p == 1:
+            for _ in range(10):
+                candidates.append(np.concatenate([rng.uniform(0, 2 * np.pi, p), rng.uniform(0, np.pi, p)]))
+        else:
+            warm_start = interpolate_angles(results[p - 1]["params"], p)
+            candidates.append(warm_start)
+            for scale in [0.05, 0.15, 0.35, 0.75]:
+                for _ in range(4):
+                    noise = np.concatenate([rng.normal(0.0, scale, p), rng.normal(0.0, scale / 2, p)])
+                    candidates.append(wrap_angles(warm_start + noise, p))
+            for _ in range(6):
+                candidates.append(np.concatenate([rng.uniform(0, 2 * np.pi, p), rng.uniform(0, np.pi, p)]))
 
-    # Final distribution
-    kernel = make_qaoa(Q_s, best_params[:p].tolist(), best_params[p:].tolist())
-    sim = StackMemorySimulator(min_qubits=n)
-    task = sim.task(kernel)
+        best_cost = float("inf")
+        best_params = None
+        best_history: List[float] = []
 
-    counts = Counter()
-    for _ in range(2000):
-        r = task.run()
-        bs = ''.join(str(rv.value) for rv in r)
-        counts[bs] += 1
+        for start_id, x0 in enumerate(candidates, start=1):
+            history: List[float] = []
 
-    qaoa_results[p] = counts
+            def objective(x: np.ndarray) -> float:
+                value = exact_qaoa.expected_cost(wrap_angles(x, p), p)
+                history.append(value)
+                return value
 
-    print(f"\n  p={p} Top 5:")
-    for bs, count in counts.most_common(5):
-        x = np.array([int(c) for c in bs])
-        cost = x @ Q @ x
-        assets_in = [labels[j] for j in range(n) if bs[j] == '1']
-        print(f"    {bs} | {count}/2000 ({count/20:.1f}%) | Cost: {cost:.4f} | {assets_in}")
+            phase1 = minimize(
+                objective,
+                wrap_angles(x0, p),
+                method="L-BFGS-B",
+                bounds=bounds,
+                options={"maxiter": 350},
+            )
+            x_mid = wrap_angles(phase1.x, p)
+            phase2 = minimize(
+                objective,
+                x_mid,
+                method="Powell",
+                bounds=bounds,
+                options={"maxiter": 350, "xtol": 1e-4, "ftol": 1e-4},
+            )
 
-# ================================================================
-# SECTION 10: PLOTS
-# ================================================================
-print("\n" + "=" * 60)
-print("SECTION 10: Generating Plots")
-print("=" * 60)
+            params = wrap_angles(phase2.x, p)
+            final_cost = exact_qaoa.expected_cost(params, p)
+            if final_cost < best_cost:
+                best_cost = final_cost
+                best_params = params
+                best_history = history.copy()
+                print(f"  Start {start_id:2d}: {final_cost:.6f} (new best)")
 
-# Loss curves
-fig, axes = plt.subplots(1, 3, figsize=(15, 4))
-for idx, p in enumerate([1, 2, 3]):
-    if p in cost_history:
-        axes[idx].plot(cost_history[p], linewidth=1.5)
-        axes[idx].set_title(f'p={p}')
-        axes[idx].set_xlabel('Iteration')
-        axes[idx].set_ylabel('Expected Cost (scaled)')
-plt.suptitle('QAOA Optimization Convergence', fontsize=14)
-plt.tight_layout()
-plt.savefig('plots/loss_curves.png', dpi=150)
-plt.close()
-print("Saved: plots/loss_curves.png")
+        probabilities = exact_qaoa.probabilities(best_params, p)
+        results[p] = {
+            "params": best_params,
+            "expected_cost": best_cost,
+            "history": best_history,
+            "probabilities": probabilities,
+        }
 
-# Energy landscape
-plt.figure(figsize=(10, 4))
-plt.plot(sorted(all_costs), '.-', markersize=2)
-plt.xlabel('Rank')
-plt.ylabel('QUBO Cost')
-plt.title('Energy Landscape (all 256 bitstrings)')
-plt.axhline(y=all_costs[0], color='r', linestyle='--', label=f'Optimal: {min(all_costs):.4f}')
-plt.legend()
-plt.tight_layout()
-plt.savefig('plots/energy_landscape.png', dpi=150)
-plt.close()
-print("Saved: plots/energy_landscape.png")
+    return results
 
-print("\n" + "=" * 60)
-print("PIPELINE COMPLETE")
-print("=" * 60)
+
+def print_portfolios(title: str, rows: List[Dict[str, object]], top_n: int = 5) -> None:
+    print(title)
+    for idx, row in enumerate(rows[:top_n], start=1):
+        print(
+            f"#{idx:2d} | {row['bitstring']} | Cost: {row['cost']:.6f} | "
+            f"K={row['num_selected']} | Return: {row['port_return']:.4f} | "
+            f"Risk: {row['port_risk']:.4f} | {row['assets']}"
+        )
+
+
+def print_distribution_summary(
+    title: str,
+    probabilities: np.ndarray,
+    space: PortfolioSpace,
+    Q_unscaled: np.ndarray,
+    labels: List[str],
+    budget: int,
+    shots: int | None = None,
+) -> None:
+    order = np.argsort(-probabilities)
+    print(title)
+    for idx in order[:5]:
+        bitstring = space.bitstrings[idx]
+        x = space.states[idx]
+        prob = probabilities[idx] if shots is None else probabilities[idx] / shots
+        cost = float(x @ Q_unscaled @ x)
+        assets = [labels[j] for j, bit in enumerate(x) if bit == 1]
+        unit = "Prob" if shots is None else "Freq"
+        print(
+            f"  {bitstring} | {unit}: {prob:.4f} | Cost: {cost:.6f} | "
+            f"K={int(space.hamming_weights[idx])} | {assets}"
+        )
+
+    feasible_mask = space.hamming_weights == budget
+    feasible_indices = order[feasible_mask[order]][:5]
+    print("  Top feasible states:")
+    for idx in feasible_indices:
+        bitstring = space.bitstrings[idx]
+        x = space.states[idx]
+        prob = probabilities[idx] if shots is None else probabilities[idx] / shots
+        cost = float(x @ Q_unscaled @ x)
+        assets = [labels[j] for j, bit in enumerate(x) if bit == 1]
+        unit = "Prob" if shots is None else "Freq"
+        print(f"    {bitstring} | {unit}: {prob:.4f} | Cost: {cost:.6f} | {assets}")
+
+
+def plot_correlation_heatmap(corr_matrix: np.ndarray, labels: List[str], output_path: Path) -> None:
+    plt.figure(figsize=(8, 6))
+    plt.imshow(corr_matrix, cmap="RdBu_r", vmin=-1, vmax=1)
+    plt.colorbar(label="Correlation")
+    plt.xticks(range(len(labels)), labels, rotation=45)
+    plt.yticks(range(len(labels)), labels)
+    plt.title("Correlation Between Selected Assets")
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            plt.text(j, i, f"{corr_matrix[i, j]:.2f}", ha="center", va="center", fontsize=8)
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150)
+    plt.close()
+
+
+def plot_energy_landscape(costs: np.ndarray, feasible_costs: np.ndarray, output_path: Path) -> None:
+    plt.figure(figsize=(10, 4))
+    plt.plot(np.sort(costs), ".-", markersize=2, label="All bitstrings")
+    plt.plot(np.sort(feasible_costs), "o-", markersize=3, linewidth=1, label="Feasible only")
+    plt.xlabel("Rank")
+    plt.ylabel("Cost")
+    plt.title("Energy Landscape")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150)
+    plt.close()
+
+
+def plot_loss_curves(qaoa_results: Dict[int, Dict[str, object]], optimal_cost: float, output_path: Path) -> None:
+    fig, axes = plt.subplots(1, len(qaoa_results), figsize=(5 * len(qaoa_results), 4))
+    if len(qaoa_results) == 1:
+        axes = [axes]
+
+    for ax, p in zip(axes, sorted(qaoa_results)):
+        history = qaoa_results[p]["history"]
+        ax.plot(history, linewidth=1.4)
+        ax.axhline(optimal_cost, color="red", linestyle="--", alpha=0.7, label="Exact feasible optimum")
+        ax.set_title(f"p={p}")
+        ax.set_xlabel("Objective evaluations")
+        ax.set_ylabel("Expected scaled cost")
+        ax.legend(fontsize=8)
+
+    plt.suptitle("Deterministic QAOA Optimization")
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150)
+    plt.close()
+
+
+def main() -> None:
+    rng = np.random.default_rng(SEED)
+    project_root = Path(__file__).resolve().parent
+    data_path = project_root / "data" / "investment_dataset_full.xlsx"
+    plots_dir = project_root / "plots"
+    figures_dir = project_root / "figures"
+    plots_dir.mkdir(exist_ok=True)
+    figures_dir.mkdir(exist_ok=True)
+
+    print_section("SECTION 1: Loading Data")
+    xlsx = pd.ExcelFile(data_path)
+    assets = pd.read_excel(xlsx, "assets")
+    cov_df = pd.read_excel(xlsx, "covariance", index_col=0)
+    corr_df = pd.read_excel(xlsx, "correlation", index_col=0)
+    scenarios = pd.read_excel(xlsx, "scenarios")
+    print(f"Assets: {assets.shape}")
+    print(f"Covariance: {cov_df.shape}")
+    print(f"Scenarios: {scenarios.shape}")
+
+    print_section("SECTION 2: Asset Selection via Sharpe Ratio")
+    selected_info = select_assets(assets, cov_df, corr_df)
+    selected = selected_info["selected"]
+    selected_ids = selected_info["selected_ids"]
+    labels = selected_info["labels"]
+    mu = selected_info["mu"]
+    cov_matrix = selected_info["cov_matrix"]
+    corr_matrix = selected_info["corr_matrix"]
+    risk_free = selected_info["risk_free"]
+
+    print(f"Risk-free rate: {risk_free:.4f}")
+    print("\nSelected representative asset per sector:")
+    for sector, asset_id, label in zip(SECTOR_ORDER, selected_ids, labels):
+        row = selected.loc[asset_id]
+        print(
+            f"  {sector:16s} | {label:7s} | {asset_id} | Sharpe: {row['sharpe']:.4f} | "
+            f"Return: {row['exp_return']:.4f} | Vol: {row['volatility']:.4f}"
+        )
+
+    print_section("SECTION 3: Correlation Heatmap")
+    plot_correlation_heatmap(corr_matrix, labels, plots_dir / "correlation_heatmap.png")
+    print("Saved: plots/correlation_heatmap.png")
+
+    n = len(labels)
+    budget = 4
+    q_risk = 0.5
+    gamma_cap = 0.02
+    eta_liq = 0.02
+    space = build_portfolio_space(n)
+
+    print_section("SECTION 4: Exact Classical Solver")
+    capital_norm = normalize(selected["capital_charge"].to_numpy(dtype=float))
+    illiquidity_norm = 1.0 - normalize(selected["liquidity"].to_numpy(dtype=float))
+
+    model_diagonals = {
+        "Base": np.zeros(n),
+        "Capital": gamma_cap * capital_norm,
+        "Liquidity": eta_liq * illiquidity_norm,
+        "Both": gamma_cap * capital_norm + eta_liq * illiquidity_norm,
+    }
+
+    models: Dict[str, Dict[str, object]] = {}
+    for model_name, diagonal_adjustment in model_diagonals.items():
+        Q_base = build_base_qubo(mu, cov_matrix, q_risk, diagonal_adjustment)
+        feasible_rows = exact_feasible_portfolios(space, Q_base, mu, cov_matrix, labels, budget)
+        penalty_strength = minimum_budget_penalty(space, Q_base, budget)
+        Q_penalized = add_budget_penalty(Q_base, budget, penalty_strength)
+        penalized_rows = evaluate_states(space, Q_penalized, mu, cov_matrix, labels)
+
+        exact_best = feasible_rows[0]
+        penalized_best = penalized_rows[0]
+        models[model_name] = {
+            "Q_base": Q_base,
+            "Q_penalized": Q_penalized,
+            "feasible_rows": feasible_rows,
+            "penalized_rows": penalized_rows,
+            "penalty_strength": penalty_strength,
+            "exact_best": exact_best,
+        }
+
+        print(
+            f"{model_name:10s} | lambda*: {penalty_strength:.6f} | "
+            f"Exact feasible: {exact_best['bitstring']} | Penalized optimum: {penalized_best['bitstring']}"
+        )
+        print(
+            f"            Cost: {exact_best['cost']:.6f} | Return: {exact_best['port_return']:.4f} | "
+            f"Risk: {exact_best['port_risk']:.4f} | {exact_best['assets']}"
+        )
+
+    base_model = models["Base"]
+    Q_base = base_model["Q_base"]
+    Q_penalized = base_model["Q_penalized"]
+    feasible_rows = base_model["feasible_rows"]
+    penalized_rows = base_model["penalized_rows"]
+
+    print("\nTop exact feasible portfolios (hard budget constraint):")
+    print_portfolios("", feasible_rows, top_n=10)
+
+    all_penalized_costs = np.array([row["cost"] for row in penalized_rows], dtype=float)
+    feasible_costs = np.array([row["cost"] for row in feasible_rows], dtype=float)
+    print("\nEnergy landscape summary:")
+    print(f"  Exact feasible optimum: {feasible_rows[0]['cost']:.6f}")
+    print(f"  Penalized optimum:      {penalized_rows[0]['cost']:.6f}")
+    print(f"  Feasible gap 1->2:      {feasible_rows[1]['cost'] - feasible_rows[0]['cost']:.6f}")
+    print(
+        "  Gap ratio (feasible):   "
+        f"{(feasible_rows[1]['cost'] - feasible_rows[0]['cost']) / (feasible_costs.max() - feasible_costs.min()) * 100:.2f}%"
+    )
+
+    plot_energy_landscape(all_penalized_costs, feasible_costs, plots_dir / "energy_landscape.png")
+    print("Saved: plots/energy_landscape.png")
+
+    print_section("SECTION 5: QUBO Scaling and Ising Coefficients")
+    scale = choose_scale(Q_penalized)
+    Q_scaled = Q_penalized * scale
+    h_scaled, J_scaled = qubo_to_ising(Q_scaled)
+    print(f"Budget penalty strength: {base_model['penalty_strength']:.6f}")
+    print(f"Scale factor:            {scale:.4f}")
+    print(f"h values:                {np.round(h_scaled, 4)}")
+    print(f"Max RZ rotation at gamma=1: {np.degrees(2 * np.max(np.abs(h_scaled))):.1f} degrees")
+    print(f"Max ZZ rotation at gamma=1: {np.degrees(2 * np.max(np.abs(J_scaled))):.1f} degrees")
+
+    print_section("SECTION 6: Deterministic QAOA Optimization")
+    scaled_costs = np.einsum("bi,ij,bj->b", space.states, Q_scaled, space.states)
+    exact_qaoa = ExactQAOA(scaled_costs, n)
+    qaoa_results = optimize_qaoa_exact(exact_qaoa, p_max=3, rng=rng)
+
+    optimal_feasible_bitstring = feasible_rows[0]["bitstring"]
+    optimal_index = space.bitstrings.index(optimal_feasible_bitstring)
+    feasible_mask = space.hamming_weights == budget
+
+    for p in sorted(qaoa_results):
+        probabilities = qaoa_results[p]["probabilities"]
+        feasible_mass = float(probabilities[feasible_mask].sum())
+        optimal_prob = float(probabilities[optimal_index])
+        best_feasible_idx = int(np.argmax(np.where(feasible_mask, probabilities, -1.0)))
+
+        print(f"\np={p} exact expectation: {qaoa_results[p]['expected_cost']:.6f}")
+        print(f"  Probability on exact optimum {optimal_feasible_bitstring}: {optimal_prob:.4f}")
+        print(f"  Total feasible probability mass:                  {feasible_mass:.4f}")
+        print(f"  Top feasible decoded portfolio: {space.bitstrings[best_feasible_idx]}")
+        print_distribution_summary(
+            title="  Exact probability distribution:",
+            probabilities=probabilities,
+            space=space,
+            Q_unscaled=Q_penalized,
+            labels=labels,
+            budget=budget,
+        )
+
+    plot_loss_curves(qaoa_results, feasible_rows[0]["cost"] * scale, plots_dir / "loss_curves.png")
+    print("Saved: plots/loss_curves.png")
+
+    print_section("SECTION 7: Bloqade Sampling with Exact-Trained Angles")
+    bloqade_shots = 1000
+    for p in sorted(qaoa_results):
+        params = qaoa_results[p]["params"]
+        gammas = params[:p].tolist()
+        betas = params[p:].tolist()
+        counts = sample_bloqade_distribution(Q_scaled, gammas, betas, shots=bloqade_shots)
+        probabilities = np.array([counts[bitstring] for bitstring in space.bitstrings], dtype=float)
+        print(f"\np={p} Bloqade samples")
+        print_distribution_summary(
+            title="  Sampled distribution:",
+            probabilities=probabilities,
+            space=space,
+            Q_unscaled=Q_penalized,
+            labels=labels,
+            budget=budget,
+            shots=bloqade_shots,
+        )
+
+    print_section("PIPELINE COMPLETE")
+
+
+if __name__ == "__main__":
+    main()
