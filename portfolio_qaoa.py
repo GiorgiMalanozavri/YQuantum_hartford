@@ -412,7 +412,7 @@ def print_portfolios(title: str, rows: List[Dict[str, object]], top_n: int = 5) 
     print(title)
     for idx, row in enumerate(rows[:top_n], start=1):
         print(
-            f"#{idx:2d} | {row['bitstring']} | Cost: {row['cost']:.6f} | "
+            f"#{idx:2d} | {row['bitstring']} | BaseCost: {row['cost']:.6f} | "
             f"K={row['num_selected']} | Return: {row['port_return']:.4f} | "
             f"Risk: {row['port_risk']:.4f} | {row['assets']}"
         )
@@ -422,9 +422,12 @@ def print_distribution_summary(
     title: str,
     probabilities: np.ndarray,
     space: PortfolioSpace,
-    Q_unscaled: np.ndarray,
+    Q_primary: np.ndarray,
+    primary_cost_label: str,
     labels: List[str],
     budget: int,
+    Q_secondary: np.ndarray | None = None,
+    secondary_cost_label: str | None = None,
     shots: int | None = None,
 ) -> None:
     order = np.argsort(-probabilities)
@@ -433,11 +436,15 @@ def print_distribution_summary(
         bitstring = space.bitstrings[idx]
         x = space.states[idx]
         prob = probabilities[idx] if shots is None else probabilities[idx] / shots
-        cost = float(x @ Q_unscaled @ x)
+        primary_cost = float(x @ Q_primary @ x)
+        cost_text = f"{primary_cost_label}: {primary_cost:.6f}"
+        if Q_secondary is not None and secondary_cost_label is not None:
+            secondary_cost = float(x @ Q_secondary @ x)
+            cost_text += f" | {secondary_cost_label}: {secondary_cost:.6f}"
         assets = [labels[j] for j, bit in enumerate(x) if bit == 1]
         unit = "Prob" if shots is None else "Freq"
         print(
-            f"  {bitstring} | {unit}: {prob:.4f} | Cost: {cost:.6f} | "
+            f"  {bitstring} | {unit}: {prob:.4f} | {cost_text} | "
             f"K={int(space.hamming_weights[idx])} | {assets}"
         )
 
@@ -448,10 +455,14 @@ def print_distribution_summary(
         bitstring = space.bitstrings[idx]
         x = space.states[idx]
         prob = probabilities[idx] if shots is None else probabilities[idx] / shots
-        cost = float(x @ Q_unscaled @ x)
+        primary_cost = float(x @ Q_primary @ x)
+        cost_text = f"{primary_cost_label}: {primary_cost:.6f}"
+        if Q_secondary is not None and secondary_cost_label is not None:
+            secondary_cost = float(x @ Q_secondary @ x)
+            cost_text += f" | {secondary_cost_label}: {secondary_cost:.6f}"
         assets = [labels[j] for j, bit in enumerate(x) if bit == 1]
         unit = "Prob" if shots is None else "Freq"
-        print(f"    {bitstring} | {unit}: {prob:.4f} | Cost: {cost:.6f} | {assets}")
+        print(f"    {bitstring} | {unit}: {prob:.4f} | {cost_text} | {assets}")
 
 
 def plot_correlation_heatmap(corr_matrix: np.ndarray, labels: List[str], output_path: Path) -> None:
@@ -473,16 +484,20 @@ def plot_energy_landscape(costs: np.ndarray, feasible_costs: np.ndarray, output_
     plt.figure(figsize=(10, 4))
     plt.plot(np.sort(costs), ".-", markersize=2, label="All bitstrings")
     plt.plot(np.sort(feasible_costs), "o-", markersize=3, linewidth=1, label="Feasible only")
-    plt.xlabel("Rank")
-    plt.ylabel("Cost")
-    plt.title("Energy Landscape")
+    plt.xlabel("Rank within set")
+    plt.ylabel("Penalized cost")
+    plt.title("Penalized QUBO Energy Landscape")
     plt.legend()
     plt.tight_layout()
     plt.savefig(output_path, dpi=150)
     plt.close()
 
 
-def plot_loss_curves(qaoa_results: Dict[int, Dict[str, object]], optimal_cost: float, output_path: Path) -> None:
+def plot_loss_curves(
+    qaoa_results: Dict[int, Dict[str, object]],
+    optimal_cost: float,
+    output_path: Path,
+) -> None:
     fig, axes = plt.subplots(1, len(qaoa_results), figsize=(5 * len(qaoa_results), 4))
     if len(qaoa_results) == 1:
         axes = [axes]
@@ -490,10 +505,16 @@ def plot_loss_curves(qaoa_results: Dict[int, Dict[str, object]], optimal_cost: f
     for ax, p in zip(axes, sorted(qaoa_results)):
         history = qaoa_results[p]["history"]
         ax.plot(history, linewidth=1.4)
-        ax.axhline(optimal_cost, color="red", linestyle="--", alpha=0.7, label="Exact feasible optimum")
+        ax.axhline(
+            optimal_cost,
+            color="red",
+            linestyle="--",
+            alpha=0.7,
+            label="Best feasible penalized objective",
+        )
         ax.set_title(f"p={p}")
         ax.set_xlabel("Objective evaluations")
-        ax.set_ylabel("Expected scaled cost")
+        ax.set_ylabel("Expected scaled penalized cost")
         ax.legend(fontsize=8)
 
     plt.suptitle("Deterministic QAOA Optimization")
@@ -569,16 +590,20 @@ def main() -> None:
         penalty_strength = minimum_budget_penalty(space, Q_base, budget)
         Q_penalized = add_budget_penalty(Q_base, budget, penalty_strength)
         penalized_rows = evaluate_states(space, Q_penalized, mu, cov_matrix, labels)
+        penalized_feasible_rows = [row for row in penalized_rows if row["num_selected"] == budget]
 
         exact_best = feasible_rows[0]
         penalized_best = penalized_rows[0]
+        penalized_feasible_best = penalized_feasible_rows[0]
         models[model_name] = {
             "Q_base": Q_base,
             "Q_penalized": Q_penalized,
             "feasible_rows": feasible_rows,
             "penalized_rows": penalized_rows,
+            "penalized_feasible_rows": penalized_feasible_rows,
             "penalty_strength": penalty_strength,
             "exact_best": exact_best,
+            "penalized_feasible_best": penalized_feasible_best,
         }
 
         print(
@@ -586,8 +611,11 @@ def main() -> None:
             f"Exact feasible: {exact_best['bitstring']} | Penalized optimum: {penalized_best['bitstring']}"
         )
         print(
-            f"            Cost: {exact_best['cost']:.6f} | Return: {exact_best['port_return']:.4f} | "
+            f"            BaseCost: {exact_best['cost']:.6f} | Return: {exact_best['port_return']:.4f} | "
             f"Risk: {exact_best['port_risk']:.4f} | {exact_best['assets']}"
+        )
+        print(
+            f"            Penalized feasible cost of same optimum: {penalized_feasible_best['cost']:.6f}"
         )
 
     base_model = models["Base"]
@@ -595,22 +623,28 @@ def main() -> None:
     Q_penalized = base_model["Q_penalized"]
     feasible_rows = base_model["feasible_rows"]
     penalized_rows = base_model["penalized_rows"]
+    penalized_feasible_rows = base_model["penalized_feasible_rows"]
 
-    print("\nTop exact feasible portfolios (hard budget constraint):")
+    print("\nTop exact feasible portfolios (hard budget constraint, base objective):")
     print_portfolios("", feasible_rows, top_n=10)
 
     all_penalized_costs = np.array([row["cost"] for row in penalized_rows], dtype=float)
-    feasible_costs = np.array([row["cost"] for row in feasible_rows], dtype=float)
+    feasible_base_costs = np.array([row["cost"] for row in feasible_rows], dtype=float)
+    feasible_penalized_costs = np.array([row["cost"] for row in penalized_feasible_rows], dtype=float)
     print("\nEnergy landscape summary:")
-    print(f"  Exact feasible optimum: {feasible_rows[0]['cost']:.6f}")
-    print(f"  Penalized optimum:      {penalized_rows[0]['cost']:.6f}")
-    print(f"  Feasible gap 1->2:      {feasible_rows[1]['cost'] - feasible_rows[0]['cost']:.6f}")
+    print(f"  Base feasible optimum:              {feasible_rows[0]['cost']:.6f}")
+    print(f"  Penalized feasible optimum:         {penalized_feasible_rows[0]['cost']:.6f}")
+    print(f"  Penalized unconstrained optimum:    {penalized_rows[0]['cost']:.6f}")
     print(
-        "  Gap ratio (feasible):   "
-        f"{(feasible_rows[1]['cost'] - feasible_rows[0]['cost']) / (feasible_costs.max() - feasible_costs.min()) * 100:.2f}%"
+        f"  Base feasible gap 1->2:             "
+        f"{feasible_rows[1]['cost'] - feasible_rows[0]['cost']:.6f}"
+    )
+    print(
+        "  Gap ratio (base feasible):         "
+        f"{(feasible_rows[1]['cost'] - feasible_rows[0]['cost']) / (feasible_base_costs.max() - feasible_base_costs.min()) * 100:.2f}%"
     )
 
-    plot_energy_landscape(all_penalized_costs, feasible_costs, plots_dir / "energy_landscape.png")
+    plot_energy_landscape(all_penalized_costs, feasible_penalized_costs, plots_dir / "energy_landscape.png")
     print("Saved: plots/energy_landscape.png")
 
     print_section("SECTION 5: QUBO Scaling and Ising Coefficients")
@@ -646,12 +680,19 @@ def main() -> None:
             title="  Exact probability distribution:",
             probabilities=probabilities,
             space=space,
-            Q_unscaled=Q_penalized,
+            Q_primary=Q_penalized,
+            primary_cost_label="PenCost",
             labels=labels,
             budget=budget,
+            Q_secondary=Q_base,
+            secondary_cost_label="BaseCost",
         )
 
-    plot_loss_curves(qaoa_results, feasible_rows[0]["cost"] * scale, plots_dir / "loss_curves.png")
+    plot_loss_curves(
+        qaoa_results,
+        penalized_feasible_rows[0]["cost"] * scale,
+        plots_dir / "loss_curves.png",
+    )
     print("Saved: plots/loss_curves.png")
 
     print_section("SECTION 7: Bloqade Sampling with Exact-Trained Angles")
@@ -667,9 +708,12 @@ def main() -> None:
             title="  Sampled distribution:",
             probabilities=probabilities,
             space=space,
-            Q_unscaled=Q_penalized,
+            Q_primary=Q_penalized,
+            primary_cost_label="PenCost",
             labels=labels,
             budget=budget,
+            Q_secondary=Q_base,
+            secondary_cost_label="BaseCost",
             shots=bloqade_shots,
         )
 
