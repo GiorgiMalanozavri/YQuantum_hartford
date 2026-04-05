@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QUBO Portfolio Optimization — Formula Reference</title>
+<script>
+window.MathJax = {
+  tex: { inlineMath: [['$', '$']], displayMath: [['$$', '$$']] },
+  svg: { fontCache: 'global' }
+};
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap');
+
+  :root {
+    --bg: #0c0c0f;
+    --surface: #161619;
+    --border: #2a2a30;
+    --text: #e8e6e1;
+    --text-dim: #8a8880;
+    --accent: #c9a55a;
+    --accent-dim: #6b5a33;
+    --blue: #5b8fb9;
+    --red: #b95b5b;
+    --green: #5bb97a;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Source Serif 4', Georgia, serif;
+    line-height: 1.7;
+    padding: 3rem 2rem;
+    max-width: 860px;
+    margin: 0 auto;
+  }
+
+  h1 {
+    font-size: 1.8rem;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: -0.02em;
+    margin-bottom: 0.3rem;
+  }
+
+  .subtitle {
+    color: var(--text-dim);
+    font-size: 0.95rem;
+    margin-bottom: 3rem;
+    font-style: italic;
+  }
+
+  .section {
+    margin-bottom: 3rem;
+  }
+
+  h2 {
+    font-size: 1.15rem;
+    font-weight: 600;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    margin-bottom: 1.2rem;
+    padding-bottom: 0.4rem;
+    border-bottom: 1px solid var(--accent-dim);
+  }
+
+  .step {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-dim);
+    padding: 1.5rem 1.8rem;
+    margin-bottom: 1.5rem;
+    border-radius: 0 6px 6px 0;
+  }
+
+  .step-header {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.15em;
+    margin-bottom: 0.8rem;
+  }
+
+  .step p {
+    margin-bottom: 0.8rem;
+    font-size: 0.95rem;
+  }
+
+  .step p:last-child { margin-bottom: 0; }
+
+  .formula-box {
+    background: #1a1a1f;
+    border: 1px solid var(--border);
+    padding: 1.2rem 1.5rem;
+    margin: 1rem 0;
+    border-radius: 4px;
+    overflow-x: auto;
+    text-align: center;
+  }
+
+  .note {
+    font-size: 0.85rem;
+    color: var(--text-dim);
+    font-style: italic;
+    margin-top: 0.5rem;
+  }
+
+  .var-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1rem 0;
+    font-size: 0.9rem;
+  }
+
+  .var-table td {
+    padding: 0.4rem 0.8rem;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  .var-table td:first-child {
+    font-family: 'IBM Plex Mono', monospace;
+    color: var(--blue);
+    width: 120px;
+    white-space: nowrap;
+  }
+
+  .highlight { color: var(--accent); font-weight: 600; }
+  .blue { color: var(--blue); }
+  .red { color: var(--red); }
+  .green { color: var(--green); }
+
+  .divider {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 2.5rem 0;
+  }
+
+  .tag {
+    display: inline-block;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 0.15rem 0.5rem;
+    border-radius: 3px;
+    margin-right: 0.4rem;
+    vertical-align: middle;
+  }
+  .tag-finance { background: #1a2a1a; color: var(--green); border: 1px solid #2a4a2a; }
+  .tag-quantum { background: #1a1a2a; color: var(--blue); border: 1px solid #2a2a4a; }
+  .tag-math { background: #2a1a1a; color: var(--red); border: 1px solid #4a2a2a; }
+</style>
+</head>
+<body>
+
+<h1>QUBO Portfolio Optimization</h1>
+<p class="subtitle">YQuantum 2026 — Capgemini × The Hartford Challenge — Complete Formula Reference</p>
+
+<!-- ======================== SECTION 1 ======================== -->
+<div class="section">
+<h2>1. Sharpe Ratio — Asset Selection</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-finance">Finance</span> Why we use it</div>
+  <p>Compares assets on a level playing field: how much <em>extra</em> return do you get per unit of risk?</p>
+  <div class="formula-box">
+    $$S_i = \frac{\mu_i - r_f}{\sigma_i}$$
+  </div>
+  <table class="var-table">
+    <tr><td>$\mu_i$</td><td>Expected return of asset $i$</td></tr>
+    <tr><td>$r_f$</td><td>Risk-free rate (average Cash return ≈ 1.49%)</td></tr>
+    <tr><td>$\sigma_i$</td><td>Volatility (standard deviation of returns) of asset $i$</td></tr>
+  </table>
+  <p class="note">Higher Sharpe = more efficient. We pick the highest-Sharpe asset from each sector → 8 assets → 8 qubits.</p>
+</div>
+</div>
+
+<!-- ======================== SECTION 2 ======================== -->
+<div class="section">
+<h2>2. Markowitz Mean-Variance Objective</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-finance">Finance</span><span class="tag tag-math">Math</span> The core tradeoff</div>
+  <p>Find portfolio weights that minimize risk while maximizing return:</p>
+  <div class="formula-box">
+    $$\min_{\mathbf{w}} \quad q \cdot \mathbf{w}^\top \Sigma \, \mathbf{w} \;-\; \boldsymbol{\mu}^\top \mathbf{w}$$
+  </div>
+  <p>Expanded with indices:</p>
+  <div class="formula-box">
+    $$\min_{\mathbf{w}} \quad q \sum_{i}\sum_{j} w_i \, \sigma_{ij} \, w_j \;-\; \sum_{i} w_i \, \mu_i$$
+  </div>
+  <table class="var-table">
+    <tr><td>$w_i$</td><td>Portfolio weight for asset $i$ (fraction of total capital)</td></tr>
+    <tr><td>$\sigma_{ij}$</td><td>Covariance between assets $i$ and $j$ (from covariance matrix $\Sigma$)</td></tr>
+    <tr><td>$\mu_i$</td><td>Expected return of asset $i$</td></tr>
+    <tr><td>$q > 0$</td><td>Risk aversion parameter. Higher $q$ = prioritize safety over return</td></tr>
+  </table>
+  <p class="note">First term = portfolio variance (risk²) scaled by risk aversion. Second term = portfolio return (negative because we're minimizing).</p>
+</div>
+</div>
+
+<!-- ======================== SECTION 3 ======================== -->
+<div class="section">
+<h2>3. Binary Decision Variables</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-quantum">Quantum</span><span class="tag tag-math">Math</span> Continuous → Binary</div>
+  <p>Quantum computers work with binary variables. Replace continuous weights with binary include/exclude decisions:</p>
+  <div class="formula-box">
+    $$x_i \in \{0, 1\} \qquad w_i = x_i \cdot w_i^{\max}$$
+  </div>
+  <p>$x_i = 1$: include asset $i$ with weight $w_i^{\max}$. &nbsp; $x_i = 0$: exclude it entirely.</p>
+  <p>Substituting into the Markowitz objective:</p>
+  <div class="formula-box">
+    $$\min_{\mathbf{x}} \quad q \sum_{i}\sum_{j} x_i \, x_j \left(w_i^{\max} \, w_j^{\max} \, \sigma_{ij}\right) \;-\; \sum_{i} x_i \left(w_i^{\max} \, \mu_i\right)$$
+  </div>
+  <p class="note">Now we have binary variables with quadratic interactions — almost QUBO form. One step remains: handling the constraint.</p>
+</div>
+</div>
+
+<!-- ======================== SECTION 4 ======================== -->
+<div class="section">
+<h2>4. Penalty Term — Enforcing the Constraint</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-math">Math</span> Constraint → Penalty</div>
+  <p>We want exactly $K$ assets selected: $\sum_i x_i = K$. Quantum computers can't enforce hard constraints, so we penalize violations:</p>
+  <div class="formula-box">
+    $$P(\mathbf{x}) = \lambda \left(\sum_i x_i - K\right)^2$$
+  </div>
+  <table class="var-table">
+    <tr><td>$K$</td><td>Target number of assets to select (we use $K = 4$)</td></tr>
+    <tr><td>$\lambda$</td><td>Penalty strength. Too small → constraint ignored. Too large → dominates the objective</td></tr>
+  </table>
+</div>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-math">Math</span> Expanding the penalty</div>
+  <p>Expand the square to get individual and pairwise terms:</p>
+  <div class="formula-box">
+    $$\lambda\left(\sum_i x_i - K\right)^2 = \lambda\left(\sum_i x_i\right)^2 - 2K\lambda\sum_i x_i + \lambda K^2$$
+  </div>
+  <p>The $\left(\sum_i x_i\right)^2$ term expands further:</p>
+  <div class="formula-box">
+    $$\left(\sum_i x_i\right)^2 = \sum_i x_i^2 + 2\sum_{i < j} x_i x_j$$
+  </div>
+  <p>Key identity for binary variables: $x_i^2 = x_i$ (because $0^2 = 0$ and $1^2 = 1$). So:</p>
+  <div class="formula-box">
+    $$P(\mathbf{x}) = \lambda(1 - 2K)\sum_i x_i \;+\; 2\lambda\sum_{i < j} x_i x_j \;+\; \underbrace{\lambda K^2}_{\text{constant, drop}}$$
+  </div>
+  <p class="note">The constant $\lambda K^2$ shifts all costs equally and doesn't affect which bitstring is optimal, so we drop it.</p>
+</div>
+</div>
+
+<!-- ======================== SECTION 5 ======================== -->
+<div class="section">
+<h2>5. Final QUBO Matrix</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-quantum">Quantum</span><span class="tag tag-math">Math</span> Assembling everything</div>
+  <p>The total cost function combines risk, return, and penalty:</p>
+  <div class="formula-box">
+    $$C(\mathbf{x}) = \mathbf{x}^\top Q \, \mathbf{x} = \sum_i \sum_j x_i \, Q_{ij} \, x_j$$
+  </div>
+  <p>Where the QUBO matrix entries are:</p>
+  <div class="formula-box" style="text-align: left; padding-left: 2.5rem;">
+    $$Q_{ii} = \underbrace{q \left(w_i^{\max}\right)^2 \sigma_{ii}}_{\text{individual risk}} \;-\; \underbrace{w_i^{\max} \, \mu_i}_{\text{return benefit}} \;+\; \underbrace{\lambda(1 - 2K)}_{\text{penalty (diagonal)}}$$
+    <br><br>
+    $$Q_{ij} = \underbrace{q \, w_i^{\max} \, w_j^{\max} \, \sigma_{ij}}_{\text{pairwise risk}} \;+\; \underbrace{2\lambda}_{\text{penalty (coupling)}} \qquad (i \neq j)$$
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-math">Math</span> Example calculation</div>
+  <p>For <span class="highlight">EqIntl</span> (asset 0), with $q = 0.5$, $K = 4$, $\lambda = 0.001$:</p>
+  <div class="formula-box" style="text-align: left; padding-left: 2.5rem;">
+    $$Q_{00} = 0.5 \times 0.08^2 \times 0.0363 - 0.08 \times 0.0842 + 0.001(1 - 8)$$
+    $$= 0.000116 - 0.006738 - 0.007 = \mathbf{-0.01362}$$
+  </div>
+  <p>For <span class="highlight">EqIntl–IGCr</span> pair (0,1):</p>
+  <div class="formula-box" style="text-align: left; padding-left: 2.5rem;">
+    $$Q_{01} = 0.5 \times 0.08 \times 0.12 \times 0.00197 + 2 \times 0.001$$
+    $$= 0.0000095 + 0.002 = \mathbf{0.00201}$$
+  </div>
+</div>
+</div>
+
+<!-- ======================== SECTION 6 ======================== -->
+<div class="section">
+<h2>6. Evaluating a Portfolio</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-finance">Finance</span> Portfolio metrics for any bitstring</div>
+  <p>Given a bitstring $\mathbf{x}$ (e.g., <code>10100011</code>), compute:</p>
+  <div class="formula-box" style="text-align: left; padding-left: 2.5rem;">
+    $$\text{QUBO cost} = \mathbf{x}^\top Q \, \mathbf{x}$$
+    <br>
+    $$\text{Portfolio return} = \sum_i x_i \, w_i^{\max} \, \mu_i$$
+    <br>
+    $$\text{Portfolio risk} = \sqrt{\sum_i \sum_j x_i \, x_j \, w_i^{\max} \, w_j^{\max} \, \sigma_{ij}}$$
+  </div>
+  <p class="note">The QUBO cost is what the quantum computer minimizes. The return and risk are the real-world metrics we report.</p>
+</div>
+</div>
+
+<hr class="divider">
+
+<!-- ======================== SECTION 7 ======================== -->
+<div class="section">
+<h2>7. Hyperparameters</h2>
+
+<div class="step">
+  <div class="step-header"><span class="tag tag-math">Math</span> The three knobs</div>
+  <table class="var-table">
+    <tr><td>$q = 0.5$</td><td><span class="highlight">Risk aversion.</span> Balances risk vs. return. Higher $q$ → safer, lower-return portfolios. Insurance companies use high $q$.</td></tr>
+    <tr><td>$K = 4$</td><td><span class="highlight">Target selection count.</span> Select 4 out of 8 assets. Creates $\binom{8}{4} = 70$ feasible solutions out of $2^8 = 256$ total.</td></tr>
+    <tr><td>$\lambda = 0.001$</td><td><span class="highlight">Penalty strength.</span> Found by sweeping: $\lambda = 0.001$ is the value where the global QUBO optimum satisfies $K = 4$. Larger $\lambda$ makes the off-diagonal penalty dominate and pushes toward fewer assets.</td></tr>
+  </table>
+</div>
+</div>
+
+</body>
+</html>

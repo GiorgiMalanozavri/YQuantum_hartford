@@ -1,0 +1,814 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{braket}
+
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=black,citecolor=black}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small YQuantum 2026 --- GOALCWRU}
+\fancyhead[R]{\small Technical Reference}
+\fancyfoot[C]{\thepage}
+
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+\titleformat{\subsubsection}{\normalsize\itshape}{\thesubsubsection}{0.5em}{}
+
+\newcommand{\vect}[1]{\mathbf{#1}}
+
+\title{\textbf{YQuantum 2026: Capgemini $\times$ The Hartford Challenge} \\ \vspace{0.3cm} \large Complete Technical Reference \\ \vspace{0.2cm} \normalsize GOALCWRU Team --- April 5, 2026}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\tableofcontents
+\newpage
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction and Business Context}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{What Insurance Companies Do with Premiums}
+
+Insurance companies like The Hartford collect premiums from policyholders---homeowners, drivers, businesses. These premiums accumulate into a large pool of capital. Claims may not arrive for months or years. In the meantime, the insurer invests this capital to generate returns that fund future claim payments and produce profit.
+
+The key challenge: unlike a hedge fund that can take aggressive risks, an insurer \textit{must} be able to pay claims at any time. This creates a tension between two goals:
+\begin{itemize}[nosep]
+    \item \textbf{Maximize returns}: invest in high-growth assets like stocks
+    \item \textbf{Minimize risk}: ensure the portfolio can withstand market crashes
+\end{itemize}
+
+\subsection{Regulatory Constraints}
+
+Insurance regulators impose strict rules on how premiums can be invested:
+
+\begin{enumerate}[nosep]
+    \item \textbf{Solvency requirements}: The insurer must hold enough capital to cover all potential claims. If investments lose value, solvency is threatened.
+    \item \textbf{Capital charges}: For every dollar invested, the regulator requires the insurer to set aside a fraction as a safety buffer. Equities carry a 35\% capital charge (invest \$100, must hold \$35 in reserve). Government bonds carry only 1\%. This makes equities ``expensive'' from a regulatory perspective even if their returns are high.
+    \item \textbf{Liquidity requirements}: The insurer must be able to convert investments to cash quickly to pay claims. Real estate and infrastructure are illiquid (hard to sell fast). Cash and bonds are highly liquid.
+    \item \textbf{Diversification limits}: The insurer cannot concentrate too heavily in any single asset or sector.
+\end{enumerate}
+
+These constraints make portfolio optimization for insurers fundamentally different from---and harder than---standard investment management.
+
+\subsection{The Dataset}
+
+The Hartford provided an Excel workbook containing:
+\begin{itemize}[nosep]
+    \item \textbf{Assets sheet}: 50 individual assets across 8 sectors, each with expected return ($\mu_i$), volatility ($\sigma_i$), liquidity score (1--5), capital charge, and weight bounds ($w_{\min}$, $w_{\max}$)
+    \item \textbf{Covariance matrix}: $50 \times 50$ matrix $\Sigma$ where entry $\Sigma_{ij}$ measures how assets $i$ and $j$ move together
+    \item \textbf{Correlation matrix}: $50 \times 50$ normalized version of covariance, scaled to $[-1, +1]$
+    \item \textbf{Scenarios}: 1{,}200 Monte Carlo simulations of possible market outcomes for all 50 assets
+\end{itemize}
+
+The 8 sectors span the full risk-return spectrum:
+
+\begin{center}
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Sector} & \textbf{Assets} & \textbf{Return} & \textbf{Volatility} & \textbf{Capital} & \textbf{Liquidity} \\
+\midrule
+Cash & 3 & 1.4--1.6\% & 1.2--1.8\% & 0.005 & 4--5 \\
+Gov Bonds & 5 & 1.7--2.1\% & 3.6--4.5\% & 0.01 & 4--5 \\
+IG Credit & 12 & 3.3--3.7\% & 5.1--7.2\% & 0.02 & 3--4 \\
+HY Credit & 10 & 6.8--7.4\% & 11.3--12.8\% & 0.07 & 2--3 \\
+Equities US & 10 & 7.7--8.2\% & 17.0--18.7\% & 0.35 & 3--5 \\
+Equities Intl & 7 & 8.4--8.8\% & 19.0--20.4\% & 0.35 & 3--5 \\
+Real Estate & 2 & 6.1--6.8\% & 13.6--14.4\% & 0.25 & 2--3 \\
+Infrastructure & 1 & 6.3\% & 11.5\% & 0.20 & 2 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Notice the tradeoff: Cash is the safest (lowest volatility, lowest capital charge, highest liquidity) but returns almost nothing. Equities return the most but are volatile, carry heavy capital charges, and can crash. The optimization question is: \textit{which combination gives the best tradeoff?}
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Asset Selection: From 50 Assets to 8 Qubits}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Why Reduce?}
+
+We have 8 qubits available. Each qubit represents one binary decision: include or exclude an asset. With 50 assets we would need 50 qubits---far beyond our scope. We reduce to 8 by selecting one representative asset per sector.
+
+\subsection{The Sharpe Ratio}
+
+To select the best asset from each sector, we use the \textbf{Sharpe ratio}:
+
+\begin{equation}
+\boxed{S_i = \frac{\mu_i - r_f}{\sigma_i}}
+\end{equation}
+
+where:
+\begin{itemize}[nosep]
+    \item $\mu_i$ is the expected return of asset $i$
+    \item $r_f$ is the risk-free rate (the return you get for taking zero risk)
+    \item $\sigma_i$ is the volatility (standard deviation of returns) of asset $i$
+\end{itemize}
+
+We compute $r_f$ as the average return of the three Cash assets: $r_f \approx 0.0149$ (1.49\%).
+
+\textbf{What the Sharpe ratio means:} It measures how much \textit{extra} return (above the risk-free baseline) you earn per unit of risk. An asset returning 8\% with 20\% volatility has Sharpe $= (0.08 - 0.015)/0.20 = 0.325$. An asset returning 4\% with 5\% volatility has Sharpe $= (0.04 - 0.015)/0.05 = 0.50$. The second asset is \textit{more efficient} despite having lower raw return.
+
+\textbf{Why not just pick the highest return?} Because raw return ignores risk. An asset returning 8\% might lose 20\% in a bad year. For an insurer that must pay claims, that downside matters. The Sharpe ratio penalizes assets that achieve returns through excessive risk-taking.
+
+\subsection{Selected Assets}
+
+For each sector, we pick the asset with the highest Sharpe ratio:
+
+\begin{center}
+\begin{tabular}{clccccc}
+\toprule
+\textbf{Qubit} & \textbf{Sector} & \textbf{Asset} & \textbf{Sharpe} & \textbf{Return} & \textbf{Volatility} & $w_{\max}$ \\
+\midrule
+0 & Equities Intl & A025 & 0.364 & 8.42\% & 19.05\% & 0.08 \\
+1 & IG Credit & A043 & 0.370 & 3.69\% & 5.93\% & 0.12 \\
+2 & Equities US & A004 & 0.390 & 8.23\% & 17.29\% & 0.08 \\
+3 & HY Credit & A047 & 0.513 & 7.30\% & 11.32\% & 0.06 \\
+4 & Cash & A007 & 0.122 & 1.64\% & 1.21\% & 0.25 \\
+5 & Gov Bonds & A018 & 0.134 & 2.09\% & 4.47\% & 0.20 \\
+6 & Real Estate & A045 & 0.367 & 6.77\% & 14.37\% & 0.10 \\
+7 & Infrastructure & A038 & 0.418 & 6.29\% & 11.48\% & 0.10 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+HY Credit (A047) has the highest Sharpe at 0.513---it delivers the most return per unit of risk. Cash (A007) has the lowest Sharpe at 0.122---it barely beats the risk-free rate relative to its (small) volatility.
+
+\subsection{The 8$\times$8 Covariance Sub-Matrix}
+
+After selecting 8 assets, we extract the corresponding $8 \times 8$ sub-matrix from the full $50 \times 50$ covariance matrix. Entry $\Sigma_{ij}$ tells us how assets $i$ and $j$ co-move.
+
+Our correlation matrix shows all off-diagonal values between $-0.04$ and $+0.20$. This is \textit{low} correlation---our assets move largely independently. This is good for diversification but creates a challenge for QAOA (discussed in Section~\ref{sec:landscape}).
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Portfolio Optimization Theory}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{The Markowitz Framework}
+
+Harry Markowitz (Nobel Prize in Economics, 1990) formalized portfolio optimization. The key insight: the risk of a portfolio is \textit{not} the weighted average of individual asset risks. It depends on how assets \textit{co-move}.
+
+\subsubsection{Expected Return of a Portfolio}
+
+If you invest fraction $w_i$ in asset $i$, the portfolio's expected return is:
+\begin{equation}
+\mu_{\text{portfolio}} = \sum_{i=1}^{n} w_i \mu_i = \vect{w}^\top \boldsymbol{\mu}
+\end{equation}
+
+This is simply the weighted average. If you put 50\% in an 8\% asset and 50\% in a 4\% asset, you expect 6\%.
+
+\subsubsection{Risk (Variance) of a Portfolio}
+
+The portfolio's variance (risk squared) is:
+\begin{equation}
+\sigma^2_{\text{portfolio}} = \sum_{i=1}^{n} \sum_{j=1}^{n} w_i w_j \Sigma_{ij} = \vect{w}^\top \Sigma \vect{w}
+\end{equation}
+
+This is the crucial equation. It includes:
+\begin{itemize}[nosep]
+    \item \textbf{Diagonal terms} ($i = j$): $w_i^2 \Sigma_{ii} = w_i^2 \sigma_i^2$, the individual asset's contribution to risk
+    \item \textbf{Off-diagonal terms} ($i \neq j$): $2 w_i w_j \Sigma_{ij}$, the \textit{interaction} between assets
+\end{itemize}
+
+If $\Sigma_{ij} > 0$ (positive covariance), assets $i$ and $j$ tend to crash together---holding both \textit{compounds} risk. If $\Sigma_{ij} < 0$ (negative covariance), one tends to go up when the other goes down---holding both \textit{reduces} risk. If $\Sigma_{ij} \approx 0$, they move independently.
+
+This is why \textbf{diversification works}: holding assets with low or negative covariance reduces total portfolio risk below what any single asset could achieve.
+
+\subsubsection{The Optimization Problem}
+
+Markowitz optimization finds weights that minimize a risk-return tradeoff:
+\begin{equation}
+\boxed{\min_{\vect{w}} \quad q \cdot \vect{w}^\top \Sigma \vect{w} - \boldsymbol{\mu}^\top \vect{w}}
+\end{equation}
+
+where $q > 0$ is the \textbf{risk aversion parameter}:
+\begin{itemize}[nosep]
+    \item High $q$: prioritize safety, accept lower returns (appropriate for insurers)
+    \item Low $q$: prioritize returns, accept higher risk (appropriate for hedge funds)
+    \item We use $q = 0.5$
+\end{itemize}
+
+The first term $q \cdot \vect{w}^\top \Sigma \vect{w}$ penalizes risk. The second term $-\boldsymbol{\mu}^\top \vect{w}$ rewards return (negative because we are minimizing). The optimizer finds the portfolio on the \textit{efficient frontier}---the curve of portfolios where you cannot get more return without taking more risk.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{QUBO Formulation}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Why QUBO?}
+
+Quantum computers work with binary variables (0 or 1). A QUBO (Quadratic Unconstrained Binary Optimization) problem has the form:
+\begin{equation}
+\min_{\vect{x} \in \{0,1\}^n} \vect{x}^\top Q \vect{x}
+\end{equation}
+
+where $Q$ is an $n \times n$ matrix and $\vect{x}$ is a vector of binary decision variables. This format maps naturally onto quantum hardware because it is equivalent to the Ising model in physics.
+
+\subsection{Binary Decision Variables}
+
+We define $x_i \in \{0, 1\}$ for each of the 8 assets:
+\begin{itemize}[nosep]
+    \item $x_i = 1$: include asset $i$ in the portfolio
+    \item $x_i = 0$: exclude asset $i$
+\end{itemize}
+
+Substituting into the Markowitz objective (using the raw returns and covariance, without $w_{\max}$ scaling):
+\begin{equation}
+\min_{\vect{x} \in \{0,1\}^8} \quad q \sum_{i} \sum_{j} x_i \Sigma_{ij} x_j - \sum_{i} x_i \mu_i
+\end{equation}
+
+\subsection{The Budget Constraint}
+
+We want exactly $B = 4$ assets selected:
+\begin{equation}
+\sum_{i=1}^{8} x_i = B = 4
+\end{equation}
+
+Quantum computers cannot enforce hard constraints. Instead, we add a \textbf{penalty term} that makes the cost function large whenever the constraint is violated:
+\begin{equation}
+\text{Penalty} = \lambda \left( \sum_{i} x_i - B \right)^2
+\end{equation}
+
+When exactly 4 assets are selected: penalty $= \lambda \cdot 0 = 0$.\\
+When 3 or 5 are selected: penalty $= \lambda \cdot 1 = \lambda$.\\
+When 2 or 6 are selected: penalty $= \lambda \cdot 4 = 4\lambda$.
+
+The parameter $\lambda$ controls penalty strength.
+
+\subsection{Expanding the Penalty Term}
+
+We need to express the penalty in QUBO form ($x_i x_j$ terms):
+\begin{align}
+\lambda \left( \sum_i x_i - B \right)^2 &= \lambda \left( \sum_i x_i \right)^2 - 2B\lambda \sum_i x_i + \lambda B^2
+\end{align}
+
+Expanding $\left(\sum_i x_i\right)^2$:
+\begin{equation}
+\left(\sum_i x_i\right)^2 = \sum_i x_i^2 + 2\sum_{i < j} x_i x_j
+\end{equation}
+
+\textbf{Key identity for binary variables}: $x_i^2 = x_i$ (because $0^2 = 0$ and $1^2 = 1$). Therefore:
+\begin{equation}
+\left(\sum_i x_i\right)^2 = \sum_i x_i + 2\sum_{i < j} x_i x_j
+\end{equation}
+
+Substituting back:
+\begin{align}
+\text{Penalty} &= \lambda \sum_i x_i + 2\lambda \sum_{i<j} x_i x_j - 2B\lambda \sum_i x_i + \underbrace{\lambda B^2}_{\text{constant, drop}} \\
+&= \lambda(1 - 2B) \sum_i x_i + 2\lambda \sum_{i<j} x_i x_j
+\end{align}
+
+The constant $\lambda B^2$ does not affect which $\vect{x}$ is optimal (it shifts all costs equally), so we drop it.
+
+\subsection{Insurance-Specific Penalties}
+
+To reflect real insurance constraints, we add two additional terms to the diagonal:
+
+\textbf{Capital charge penalty:}
+\begin{equation}
+\gamma \cdot \tilde{c}_i \cdot x_i
+\end{equation}
+where $\tilde{c}_i \in [0,1]$ is the normalized capital charge. Equities ($\tilde{c} \approx 1$) are penalized heavily; Cash ($\tilde{c} \approx 0$) is not.
+
+\textbf{Liquidity penalty:}
+\begin{equation}
+\eta \cdot \tilde{\imath}_i \cdot x_i
+\end{equation}
+where $\tilde{\imath}_i = 1 - \tilde{\ell}_i$ is normalized illiquidity. Illiquid assets (Real Estate, Infrastructure) are penalized.
+
+\subsection{The Complete QUBO Matrix}
+
+Combining all terms, the QUBO matrix $Q$ has entries:
+
+\begin{equation}
+\boxed{Q_{ii} = q \cdot \Sigma_{ii} - \mu_i + \lambda(1 - 2B) + \gamma \cdot \tilde{c}_i + \eta \cdot \tilde{\imath}_i}
+\end{equation}
+
+\begin{equation}
+\boxed{Q_{ij} = q \cdot \Sigma_{ij} + 2\lambda \qquad (i \neq j)}
+\end{equation}
+
+The diagonal $Q_{ii}$ encodes: ``What is the cost of including asset $i$ alone?'' It combines individual risk ($q \Sigma_{ii}$), return benefit ($-\mu_i$), constraint pressure ($\lambda(1-2B)$), capital cost ($\gamma \tilde{c}_i$), and liquidity cost ($\eta \tilde{\imath}_i$).
+
+The off-diagonal $Q_{ij}$ encodes: ``What is the additional cost of including both assets $i$ and $j$?'' It combines pairwise risk ($q \Sigma_{ij}$) and budget penalty coupling ($2\lambda$).
+
+\subsection{Penalty Tuning}
+
+We swept $\lambda$ from 0.001 to 1.0 and checked which value makes the globally optimal bitstring have exactly $K = B = 4$ selected assets:
+
+\begin{center}
+\begin{tabular}{ccc}
+\toprule
+$\lambda$ & Optimal $K$ & Correct? \\
+\midrule
+0.001 & 4 & \checkmark \\
+0.005 & 3 & $\times$ \\
+0.01 & 4 & \checkmark \\
+0.05 & 2 & $\times$ \\
+0.1 & 2 & $\times$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+At $\lambda = 0.01$, the global optimum has $K = 4$. Larger $\lambda$ values make the off-diagonal penalty ($2\lambda$ per pair) so large that the optimizer prefers fewer assets to avoid pair costs.
+
+\subsection{Classical Brute Force}
+
+With 8 binary variables, there are $2^8 = 256$ possible bitstrings. We compute $\vect{x}^\top Q \vect{x}$ for each and sort by cost:
+
+\begin{center}
+\begin{tabular}{clcccl}
+\toprule
+\textbf{Rank} & \textbf{Bitstring} & $K$ & \textbf{Cost} & \textbf{Return} & \textbf{Sectors} \\
+\midrule
+1 & 10110001 & 4 & $-0.2847$ & 0.3024 & EqIntl, EqUS, HYCr, Infra \\
+2 & 10110010 & 4 & $-0.2838$ & 0.3072 & EqIntl, EqUS, HYCr, RE \\
+3 & 10110000 & 3 & $-0.2825$ & 0.2395 & EqIntl, EqUS, HYCr \\
+4 & 00110001 & 3 & $-0.2775$ & 0.2182 & EqUS, HYCr, Infra \\
+5 & 00110011 & 4 & $-0.2768$ & 0.2859 & EqUS, HYCr, RE, Infra \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The classical optimal is \texttt{10110001}: Equities International, Equities US, High Yield Credit, and Infrastructure. This bitstring is the \textbf{ground truth} that QAOA needs to find.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Ising Mapping}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Why Convert?}
+
+QUBO uses variables $x_i \in \{0, 1\}$. Quantum gates---specifically the Pauli $Z$ operator---have eigenvalues $\{+1, -1\}$:
+\begin{equation}
+Z = \begin{pmatrix} 1 & 0 \\ 0 & -1 \end{pmatrix}, \qquad Z\ket{0} = +1\cdot\ket{0}, \quad Z\ket{1} = -1\cdot\ket{1}
+\end{equation}
+
+To encode our QUBO into quantum gates, we must convert from $\{0,1\}$ to $\{+1,-1\}$.
+
+\subsection{The Variable Substitution}
+
+\begin{equation}
+\boxed{x_i = \frac{1 - Z_i}{2}}
+\end{equation}
+
+\begin{itemize}[nosep]
+    \item When $Z_i = +1$ (qubit in $\ket{0}$): $x_i = 0$ (asset excluded)
+    \item When $Z_i = -1$ (qubit in $\ket{1}$): $x_i = 1$ (asset included)
+\end{itemize}
+
+\subsection{Deriving the Ising Hamiltonian}
+
+Substituting $x_i = (1-Z_i)/2$ into $\vect{x}^\top Q \vect{x}$ and expanding:
+
+\textbf{Linear terms} (from diagonal $Q_{ii} x_i$):
+\begin{equation}
+Q_{ii} \cdot \frac{1-Z_i}{2} = \frac{Q_{ii}}{2} - \frac{Q_{ii}}{2} Z_i
+\end{equation}
+
+\textbf{Quadratic terms} (from off-diagonal $Q_{ij} x_i x_j$, with $Q_{ij} = Q_{ji}$ by symmetry):
+\begin{equation}
+Q_{ij} \cdot \frac{(1-Z_i)}{2} \cdot \frac{(1-Z_j)}{2} = \frac{Q_{ij}}{4}(1 - Z_i - Z_j + Z_i Z_j)
+\end{equation}
+
+Collecting all terms by type:
+
+\textbf{Single-qubit terms} ($Z_i$ coefficients):
+\begin{equation}
+\boxed{h_i = -\frac{1}{2} \sum_{j=1}^{n} Q_{ij}}
+\end{equation}
+
+\textbf{Two-qubit terms} ($Z_i Z_j$ coefficients, for $i < j$):
+\begin{equation}
+\boxed{J_{ij} = \frac{Q_{ij}}{2}}
+\end{equation}
+
+\textbf{Constant} (does not affect optimization):
+\begin{equation}
+C = \frac{1}{4}\sum_{i,j} Q_{ij} + \frac{1}{4}\text{tr}(Q)
+\end{equation}
+
+The resulting \textbf{Ising Hamiltonian} is:
+\begin{equation}
+\boxed{H_C = \sum_{i=1}^{n} h_i Z_i + \sum_{i < j} J_{ij} Z_i Z_j + C}
+\end{equation}
+
+The ground state (lowest energy state) of this Hamiltonian corresponds to the optimal portfolio.
+
+\subsection{Verification}
+
+We verified the conversion by computing both QUBO cost ($\vect{x}^\top Q \vect{x}$) and Ising energy ($\sum h_i Z_i + \sum J_{ij} Z_i Z_j + C$) for all 256 bitstrings. They match exactly for every single bitstring.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{QUBO Scaling: The Critical Debugging Insight}
+\label{sec:scaling}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{The Problem: Tiny Rotation Angles}
+
+In QAOA, the Ising coefficients become rotation angles for quantum gates:
+\begin{itemize}[nosep]
+    \item $h_i$ becomes an $R_Z(2\alpha \cdot h_i)$ rotation
+    \item $J_{ij}$ becomes an $R_X(2\alpha \cdot J_{ij})$ rotation (inside the $ZZ$ decomposition)
+\end{itemize}
+
+Our Ising coefficients are very small: $h_i \in [-0.027, -0.004]$ and $J_{ij} \approx 0.01$. At $\alpha = 1$:
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+& \textbf{No Scaling} & \textbf{Scale $\times 50$} \\
+\midrule
+Max $R_Z$ angle & 0.054 rad ($3.1^\circ$) & 2.70 rad ($155^\circ$) \\
+Max $R_X$ angle (ZZ) & 0.022 rad ($1.3^\circ$) & 1.11 rad ($64^\circ$) \\
+\midrule
+QAOA p=2 top probability & $\sim 1\%$ & $21.3\%$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A $3^\circ$ rotation barely moves the quantum state. Every bitstring looks essentially the same to the circuit. QAOA cannot distinguish good portfolios from bad ones because the cost function is imprinted too faintly.
+
+\subsection{The Fix}
+
+We multiply the entire QUBO matrix by a constant scale factor:
+\begin{equation}
+Q_{\text{scaled}} = \text{scale} \times Q, \qquad \text{scale} = 50
+\end{equation}
+
+\textbf{This does not change the problem}:
+\begin{itemize}[nosep]
+    \item The optimal bitstring remains the same (verified for all 256)
+    \item The ranking of all solutions remains the same
+    \item Only the magnitude of cost values changes
+\end{itemize}
+
+It is equivalent to changing measurement units---measuring temperature in Fahrenheit instead of Celsius does not change which day was hottest.
+
+\subsection{Why Scale = 50?}
+
+We chose the scale factor so that the maximum rotation angle is approximately $\pi$ radians ($180^\circ$), which provides the full dynamic range of quantum phase. Any factor bringing rotations into the 1--3 radian range would work similarly. The choice of 50 is not unique or critical---it simply moves the numbers from ``inaudible whisper'' to ``normal speaking volume'' for the quantum circuit.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Quantum Computing Fundamentals}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Qubits}
+
+A classical bit is either 0 or 1. A \textbf{qubit} can be in a \textbf{superposition}---a combination of both simultaneously:
+\begin{equation}
+\ket{\psi} = \alpha\ket{0} + \beta\ket{1}
+\end{equation}
+
+where $\alpha$ and $\beta$ are complex numbers called \textbf{amplitudes}, satisfying $|\alpha|^2 + |\beta|^2 = 1$. When measured, the qubit collapses to $\ket{0}$ with probability $|\alpha|^2$ or $\ket{1}$ with probability $|\beta|^2$.
+
+A system of 8 qubits in superposition simultaneously represents all $2^8 = 256$ possible bitstrings. This exponential parallelism is the source of quantum computing's potential power.
+
+\subsection{Quantum Gates}
+
+Gates transform qubit states. Key gates used in our project:
+
+\begin{center}
+\begin{tabular}{lp{8cm}}
+\toprule
+\textbf{Gate} & \textbf{What it does} \\
+\midrule
+$H$ (Hadamard) & Puts a qubit into equal superposition: $\ket{0} \to \frac{1}{\sqrt{2}}(\ket{0} + \ket{1})$ \\
+$R_Z(\theta)$ & Rotates around $Z$-axis by angle $\theta$. Adds a phase difference between $\ket{0}$ and $\ket{1}$ \\
+$R_X(\theta)$ & Rotates around $X$-axis by angle $\theta$. Mixes $\ket{0}$ and $\ket{1}$ amplitudes \\
+$CZ$ & Controlled-$Z$: applies $Z$ to second qubit if first is $\ket{1}$. Creates entanglement \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Entanglement}
+
+When two qubits are \textbf{entangled}, measuring one instantly determines something about the other. In QAOA, $CZ$ gates create entanglement between qubits representing different assets---this is how the circuit encodes the correlations (covariances) between assets.
+
+\subsection{Measurement}
+
+Measuring a qubit forces it from superposition into a definite $\ket{0}$ or $\ket{1}$. The outcome is probabilistic. We run the circuit many times (\textbf{shots}) and count how often each bitstring appears. The bitstring that appears most frequently is our candidate solution.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{QAOA: The Quantum Algorithm}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Overview}
+
+The Quantum Approximate Optimization Algorithm (QAOA), invented by Farhi, Goldstone, and Gutmann (2014), is a hybrid quantum-classical algorithm for combinatorial optimization. ``Hybrid'' means the quantum computer handles part of the computation and a classical computer handles the rest.
+
+\subsection{The QAOA State}
+
+For $p$ layers, QAOA prepares the state:
+\begin{equation}
+\boxed{\ket{\psi(\boldsymbol{\alpha}, \boldsymbol{\beta})} = \prod_{k=1}^{p} e^{-i\beta_k H_M} \, e^{-i\alpha_k H_C} \ket{+}^{\otimes 8}}
+\end{equation}
+
+Reading right to left:
+\begin{enumerate}[nosep]
+    \item $\ket{+}^{\otimes 8}$: Start with all qubits in equal superposition (apply $H$ to each)
+    \item $e^{-i\alpha_k H_C}$: Apply the \textbf{cost unitary}---imprints the problem's cost function
+    \item $e^{-i\beta_k H_M}$: Apply the \textbf{mixer unitary}---explores neighboring solutions
+    \item Repeat for each of the $p$ layers
+\end{enumerate}
+
+\subsection{The Cost Unitary}
+
+The cost Hamiltonian is our Ising Hamiltonian:
+\begin{equation}
+H_C = \sum_i h_i Z_i + \sum_{i<j} J_{ij} Z_i Z_j
+\end{equation}
+
+Applying $e^{-i\alpha H_C}$ means:
+\begin{itemize}[nosep]
+    \item For each single-qubit term $h_i$: apply gate $R_Z(2\alpha \cdot h_i)$ to qubit $i$
+    \item For each two-qubit term $J_{ij}$: apply the \textbf{ZZ interaction} to qubits $i$ and $j$
+\end{itemize}
+
+The ZZ interaction $e^{-i\alpha J_{ij} Z_i Z_j}$ is decomposed into native gates:
+\begin{equation}
+H(j) \to CZ(i,j) \to R_X(2\alpha J_{ij},\, j) \to CZ(i,j) \to H(j)
+\end{equation}
+
+This decomposition is from Bloqade's own QAOA tutorial documentation.
+
+\subsection{The Mixer Unitary}
+
+The mixer Hamiltonian is:
+\begin{equation}
+H_M = \sum_i X_i
+\end{equation}
+
+Applying $e^{-i\beta H_M}$ means: apply $R_X(2\beta)$ to every qubit. This ``shuffles'' probability between bitstrings, allowing QAOA to explore new candidate solutions.
+
+\subsection{Parameters}
+
+\begin{itemize}[nosep]
+    \item $\alpha$ (also called $\gamma$ in literature): controls how strongly the cost function is imprinted. Too small $=$ circuit barely encodes the problem. Too large $=$ phases wrap around and lose structure.
+    \item $\beta$: controls mixer strength. Too small $=$ no exploration. Too large $=$ scrambles everything.
+    \item $p$: number of layers. $p=1$ has 2 parameters, $p=2$ has 4, $p=3$ has 6. More layers $=$ better approximation but harder optimization and deeper circuit.
+\end{itemize}
+
+\subsection{The Classical Optimization Loop}
+
+\begin{enumerate}[nosep]
+    \item Classical optimizer (COBYLA) proposes $(\alpha, \beta)$ values
+    \item Quantum circuit runs with those parameters, collects $N$ measurement shots
+    \item For each measured bitstring $\vect{x}$, compute QUBO cost $\vect{x}^\top Q \vect{x}$
+    \item Average cost across all shots $=$ expected cost
+    \item Return expected cost to the optimizer
+    \item Optimizer proposes new $(\alpha, \beta)$; repeat until convergence
+\end{enumerate}
+
+COBYLA is gradient-free, which is important because quantum measurements are stochastic---gradient estimates would be very noisy.
+
+\subsection{Loss Function}
+
+The ``loss'' at each iteration is the expected QUBO cost. Plotting loss vs.\ iteration shows the optimizer converging: cost starts high (random portfolios) and decreases as better $(\alpha, \beta)$ values are found.
+
+\subsection{Our Results}
+
+\begin{center}
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Layers} $p$ & \textbf{Parameters} & \textbf{Top Bitstring} & \textbf{Probability} & \textbf{vs Random (0.39\%)} \\
+\midrule
+1 & 2 & \texttt{10110000} & 18.9\% & $48\times$ \\
+2 & 4 & \texttt{10110000} & 21.3\% & $55\times$ \\
+3 & 6 & \texttt{10110000} & 6.8\% & $17\times$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+QAOA consistently identifies the core high-return sectors (EqIntl, EqUS, HYCr). The top bitstring \texttt{10110000} (cost $-0.2825$) is the \#3 classical solution, extremely close to the optimal \texttt{10110001} (cost $-0.2847$). The difference is whether Infrastructure is included as the 4th asset---a cost difference of only 0.002.
+
+$p = 2$ is the sweet spot: enough depth to concentrate probability but few enough parameters for the optimizer to handle. $p = 3$ degrades because 6 parameters with noisy shot-based optimization leads to getting stuck in local minima.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Energy Landscape Analysis}
+\label{sec:landscape}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Why QAOA Does Not Find the Exact Optimal}
+
+The QUBO energy landscape for this problem is very flat:
+
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Best cost (\texttt{10110001}) & $-0.2847$ \\
+2nd best (\texttt{10110010}) & $-0.2838$ \\
+Gap (1st to 2nd) & 0.0008 \\
+Top 10 span & 0.012 \\
+Total range (best to worst) & 0.488 \\
+\textbf{Gap as \% of range} & \textbf{0.17\%} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The gap between the best and second-best solutions is 0.17\% of the total cost range. QAOA would need to resolve cost differences smaller than the shot noise floor to pinpoint the exact optimum. Instead, it concentrates probability on the \textit{neighborhood} of good solutions.
+
+\subsection{Why the Landscape Is Flat}
+
+Our 8 assets have low pairwise correlations (all below 0.20). This means the diversification benefit of swapping one asset for another is marginal. Whether you include Infrastructure or Real Estate as the 4th asset makes almost no difference to portfolio risk. The QUBO correctly reflects this---the cost difference is genuinely small.
+
+\subsection{Implications for Quantum Optimization}
+
+This is a fundamental property of well-diversified portfolio QUBOs, not a failure of QAOA. Problems with sharper energy landscapes (e.g., MaxCut on irregular graphs, highly correlated asset pools) would yield stronger QAOA performance. This insight is itself a research contribution.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Bloqade Implementation}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{What Is Bloqade?}
+
+Bloqade is QuEra Computing's open-source SDK for programming neutral-atom quantum computers. It consists of:
+\begin{itemize}[nosep]
+    \item \textbf{squin}: A domain-specific language for writing quantum circuits as Python-decorated kernel functions
+    \item \textbf{pyqrack}: A fast classical simulator backend
+    \item \textbf{cirq\_utils}: Interoperability with Google's Cirq framework
+    \item \textbf{Noise models}: \texttt{GeminiOneZoneNoiseModel} and \texttt{GeminiTwoZoneNoiseModel}
+\end{itemize}
+
+\subsection{Circuit Construction Pattern}
+
+We use a \textbf{factory function} (closure) pattern as recommended by Bloqade's documentation. The Ising coefficients are pre-computed in Python and captured by the closure. The kernel function contains only squin operations:
+
+\begin{verbatim}
+def make_qaoa(Q_scaled, gamma, beta):
+    # Pre-compute h and J lists here (Python)
+    @squin.kernel
+    def qaoa_kernel():
+        q = squin.qalloc(n)
+        for i in range(n):
+            squin.h(q[i])           # Hadamard init
+        for layer in range(len(gamma)):
+            # ZZ interactions (cost unitary)
+            for e in range(num_edges):
+                squin.h(q[v[e]])
+                squin.cz(q[u[e]], q[v[e]])
+                squin.rx(2*gamma[layer]*w[e], q[v[e]])
+                squin.cz(q[u[e]], q[v[e]])
+                squin.h(q[v[e]])
+            # Single-qubit Z rotations
+            for i in range(n):
+                squin.rz(2*gamma[layer]*h[i], q[i])
+            # Mixer
+            for i in range(n):
+                squin.rx(2*beta[layer], q[i])
+        return squin.broadcast.measure(q)
+    return qaoa_kernel
+\end{verbatim}
+
+\subsection{Why Factory Functions?}
+
+squin kernels do not support complex Python data structures (tuple unpacking, list of tuples) inside the kernel. We pre-compute edge lists (\texttt{edge\_u}, \texttt{edge\_v}, \texttt{edge\_w}) as separate flat lists and let the closure capture them. This is the standard pattern shown in Bloqade's tutorial for parameterized circuits.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Atom Geometry}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Why Atom Layout Matters}
+
+On QuEra's hardware, each qubit is a physical rubidium atom held in place by a focused laser beam (optical tweezer). Two atoms interact via the \textbf{Rydberg interaction}, which decays as:
+\begin{equation}
+V(r) \propto \frac{1}{r^6}
+\end{equation}
+
+Atoms 5\,$\mu$m apart interact strongly. Atoms 20\,$\mu$m apart barely interact. The programmer \textit{chooses} where to place atoms in a 2D plane.
+
+\subsection{Mapping Problem Structure to Hardware}
+
+Our QUBO has different interaction strengths for each pair (determined by the covariance). Ideally, the physical distance between atoms should mirror the QUBO coupling:
+\begin{itemize}[nosep]
+    \item High covariance pair $\to$ place close together (strong interaction)
+    \item Low covariance pair $\to$ place far apart (weak interaction)
+\end{itemize}
+
+We used \textbf{Multidimensional Scaling (MDS)} to convert our correlation matrix into 2D coordinates. MDS finds positions that best preserve the pairwise distances, where distance $= 1 - |\rho_{ij}|$.
+
+\subsection{Why This Is Unique}
+
+This analysis is specific to neutral-atom quantum computers. IBM's superconducting qubits have fixed connectivity (heavy-hex lattice). IonQ's trapped ions have all-to-all connectivity but cannot be repositioned. Only neutral atoms allow the programmer to design the physical layout to match the problem structure. This reduces SWAP gate overhead and circuit depth.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Noise Analysis}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Sources of Noise}
+
+Real quantum hardware is imperfect. Sources of noise include:
+\begin{itemize}[nosep]
+    \item \textbf{Gate errors}: Each gate introduces small random rotations ($\sim$0.1--1\% error per gate)
+    \item \textbf{Decoherence}: Qubits lose quantum properties over time ($T_1$ relaxation, $T_2$ dephasing)
+    \item \textbf{Measurement errors}: A qubit in $\ket{1}$ might be read as 0
+    \item \textbf{Atom movement errors}: Moving atoms between zones causes heating (neutral-atom specific)
+\end{itemize}
+
+\subsection{Depolarizing Noise Model}
+
+We model noise as \textbf{depolarizing channels} inserted after each gate:
+\begin{itemize}[nosep]
+    \item Single-qubit depolarization with probability $p$: randomly applies $X$, $Y$, or $Z$ (each with probability $p/3$), or does nothing (probability $1-p$)
+    \item Two-qubit depolarization: randomly applies one of 15 two-qubit Pauli operators with probability $p$
+\end{itemize}
+
+In Bloqade: \texttt{squin.depolarize(p=noise\_p, qubit=q[i])} and \texttt{squin.depolarize2(noise\_p, q[i], q[j])}.
+
+\subsection{Expected Behavior}
+
+As noise probability $p$ increases from 0 to 0.1:
+\begin{itemize}[nosep]
+    \item The probability on the optimal bitstring decreases
+    \item The output distribution flattens toward uniform (random)
+    \item At some crossover point, QAOA output becomes indistinguishable from random sampling
+\end{itemize}
+
+This analysis shows the practical limits of running QAOA on real hardware and motivates the need for error mitigation and hardware improvement.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Anticipated Questions and Answers}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\textbf{Q: Why not use all 50 assets?}\\
+A: 50 qubits with fully-connected interactions would require $\binom{50}{2} = 1{,}225$ two-qubit gates per QAOA layer. This circuit depth is far beyond what current NISQ hardware can execute reliably.
+
+\vspace{0.3cm}
+\textbf{Q: Why is QAOA not finding the exact optimal bitstring?}\\
+A: The energy gap between the best and second-best solution is only 0.17\% of the total cost range. QAOA concentrates probability on the correct \textit{neighborhood} (the 3 highest-return sectors) but cannot resolve differences smaller than the shot noise floor. This is a structural property of well-diversified portfolios, not an algorithm failure.
+
+\vspace{0.3cm}
+\textbf{Q: Why scale the QUBO by 50?}\\
+A: The raw Ising coefficients produce rotation angles of only $3^\circ$. QAOA needs meaningful rotations ($\sim 90$--$180^\circ$) to create phase differences between bitstrings. Scaling does not change the problem---the optimal solution and all rankings remain identical.
+
+\vspace{0.3cm}
+\textbf{Q: Is there quantum advantage at 8 qubits?}\\
+A: No. A classical computer checks all 256 solutions in microseconds. The value is demonstrating the methodology and understanding hardware constraints for future scaling.
+
+\vspace{0.3cm}
+\textbf{Q: Why does $p=3$ perform worse than $p=2$?}\\
+A: More layers mean more parameters (6 vs 4). With shot-based cost estimation, the optimizer's noise floor increases, making it harder to navigate the parameter landscape. This is related to the barren plateau phenomenon.
+
+\vspace{0.3cm}
+\textbf{Q: What is the warm-start approach?}\\
+A: Replace Hadamard initialization with $R_Y(\theta_i)$ rotations where $\theta_i$ is computed from the Sharpe ratio. High-Sharpe assets start with higher probability of being selected. This biases QAOA toward good solutions from the start. Based on Egger et al., \textit{Quantum} 5, 479 (2021).
+
+\vspace{0.3cm}
+\textbf{Q: Why not use a constrained mixer (XY mixer)?}\\
+A: An XY mixer restricts exploration to bitstrings with exactly $K=4$ ones, eliminating the need for the penalty term. However, implementing XY mixers in Bloqade requires more complex multi-qubit gate sequences. This is a promising direction for future work.
+
+\vspace{0.3cm}
+\textbf{Q: How does atom connectivity affect results?}\\
+A: Our QUBO is fully connected (28 pairwise interactions). On hardware with limited connectivity, some $CZ$ gates require SWAP routing through intermediate qubits, adding circuit depth and noise. Optimizing atom placement to match the problem's interaction graph minimizes this overhead.
+
+\vspace{0.3cm}
+\textbf{Q: What is CVaR-QAOA?}\\
+A: Instead of minimizing the mean cost over all shots, CVaR-QAOA minimizes over only the best $\alpha$ fraction of shots. This focuses optimization on the tail of good solutions rather than the average. Described in Barkoutsos et al., \textit{Quantum} 4, 256 (2020).
+
+\vspace{0.3cm}
+\textbf{Q: Could you use a different quantum algorithm?}\\
+A: VQE (Variational Quantum Eigensolver) is an alternative variational approach. Quantum annealing (e.g., D-Wave) naturally solves Ising problems. Analog quantum simulation on neutral atoms could implement the Ising Hamiltonian directly through physical atomic interactions without gates.
+
+\vspace{0.3cm}
+\textbf{Q: What would make quantum useful for portfolio optimization at scale?}\\
+A: At 50+ assets with integer weights, sector limits, tail risk constraints (CVaR), and regulatory bounds, the problem becomes genuinely hard for classical solvers. Quantum QAOA could explore the exponentially large solution space more efficiently, but hardware needs lower gate errors, more qubits, and better connectivity.
+
+\newpage
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{References}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{enumerate}[nosep]
+    \item Farhi, E., Goldstone, J., \& Gutmann, S. (2014). A quantum approximate optimization algorithm. \textit{arXiv:1411.4028}.
+    \item Markowitz, H. (1952). Portfolio selection. \textit{The Journal of Finance}, 7(1), 77--91.
+    \item Egger, D. J., et al. (2021). Warm-starting quantum optimization. \textit{Quantum}, 5, 479.
+    \item Barkoutsos, P. K., et al. (2020). Improving variational quantum optimization using CVaR. \textit{Quantum}, 4, 256.
+    \item Woerner, S. \& Egger, D. J. (2019). Quantum risk analysis. \textit{npj Quantum Information}, 5(15).
+    \item Cerezo, M., et al. (2021). Variational quantum algorithms. \textit{Nature Reviews Physics}, 3(9), 625--644.
+    \item Sachdeva, N., et al. (2024). Quantum optimization using a 127-qubit gate-model IBM quantum computer can outperform quantum annealers. \textit{arXiv:2406.01743}.
+\end{enumerate}
+
+\end{document}
