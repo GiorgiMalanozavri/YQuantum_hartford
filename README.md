@@ -1,148 +1,99 @@
-# YQuantum 2026 — Capgemini × The Hartford Challenge
+# Quantum Portfolio Optimization — YQuantum 2026
 
-## GOALCWRU Team
+**Capgemini × The Hartford Challenge · CWRU Team**
 
-Insurance portfolio optimization on QuEra's Bloqade stack. This project takes The Hartford investment dataset, reduces it to an 8-qubit portfolio selection problem, solves the exact classical baseline, and then runs Bloqade-based QAOA with deterministic angle optimization.
+Insurance portfolio selection solved on QuEra's neutral-atom quantum stack. The pipeline takes a real Hartford investment dataset, reduces it to an 8-qubit portfolio problem, computes the exact classical optimum as ground truth, and then trains QAOA to recover that optimum on Bloqade.
 
-## What This Repo Does
+> **Headline result:** p=3 QAOA places ~10.5% probability mass on the exact optimal portfolio, up from ~8.5% at p=2, with penalty strengths calibrated so the soft-constrained QUBO provably preserves the hard-budget solution.
 
-- Selects one representative asset per sector using Sharpe ratio
+## What it does
+
+- Selects one representative asset per sector by Sharpe ratio to fit the problem into 8 qubits
 - Builds a Markowitz-style QUBO with optional insurance penalties for capital charge and liquidity
-- Computes the exact classical optimum under the hard `K = 4` budget constraint
-- Calibrates the smallest safe penalty that makes the penalized QUBO agree with the exact constrained optimum
-- Optimizes `p = 1, 2, 3` QAOA layers with an exact 8-qubit simulator to avoid shot-noise during training
-- Samples the learned angles back through Bloqade / PyQrack for hardware-style distributions
-- Generates shareable plots for the correlation structure, energy landscape, and QAOA convergence
+- Solves the exact classical optimum under a hard K=4 budget constraint by enumerating feasible portfolios
+- Calibrates the smallest penalty that keeps the penalized QUBO agreeing with that exact optimum
+- Trains p=1,2,3 QAOA layers on an exact 8-qubit statevector simulator (no shot noise during optimization)
+- Samples the learned angles back through Bloqade / PyQrack for realistic hardware-style distributions
+- Generates plots for correlation structure, energy landscape, and QAOA convergence
 
-## Current Headline Result
+## Why the design choices
 
-For the base model, the exact classical optimum is:
+- **Exact optimizer during training, not COBYLA.** With only 8 qubits, an exact statevector gives a clean gradient signal instead of fighting shot noise. This is a deliberate tradeoff, not a shortcut.
+- **Soft penalty plus honest reporting.** The standard mixer leaks probability outside the K=4 feasible set, so the raw top bitstring can be infeasible. The script reports both raw top states and top *feasible decoded* states rather than hiding the leakage.
+- **Bloqade sampling kept after exact training.** This keeps the project aligned with the neutral-atom hardware story rather than stopping at a pure simulation.
 
-```text
-10110001
-```
+## Results
 
-which corresponds to:
+For the base model, the exact constrained optimum is `10110001`, which decodes to:
 
-```text
-['EqIntl', 'EqUS', 'HYCr', 'Infra']
-```
+`['EqIntl', 'EqUS', 'HYCr', 'Infra']`
 
-With the current deterministic QAOA optimizer:
+| QAOA depth | Probability on true optimum |
+|-----------|-----------------------------|
+| p = 2     | ~8.54%                      |
+| p = 3     | ~10.51%                     |
 
-- `p = 2` places about `8.54%` exact probability on the true optimum
-- `p = 3` improves that to about `10.51%`
+![QAOA convergence](plots/loss_curves.png)
+![Correlation heatmap](plots/correlation_heatmap.png)
+![Energy landscape](plots/energy_landscape.png)
 
-In Bloqade sampling, the raw most-frequent bitstring can still be infeasible because the standard mixer plus soft penalty leaks probability outside the `K = 4` sector. For that reason, the script reports both the raw top states and the top feasible decoded states.
+## Bitstring encoding
 
-## Project Layout
+Qubit order maps to sectors as follows:
 
-```text
-.
-├── portfolio_qaoa.py              # Main end-to-end pipeline
-├── requirements.txt               # Minimal Python dependencies
-├── notebooks/
-│   └── full_pipeline.py           # Thin wrapper around the main pipeline
-├── data/
-│   ├── investment_dataset_full.xlsx
-│   └── investment_dataset_full_assets_.csv
-├── docs/
-│   ├── technical_reference.pdf
-│   ├── technical_reference.tex
-│   └── qubo_formulas.html
-├── plots/
-│   ├── atom_layout.png
-│   ├── correlation_heatmap.png
-│   ├── energy_landscape.png
-│   └── loss_curves.png
-└── bloqade_tutorial.ipynb
-```
+| Bit | Label  | Sector                   |
+|-----|--------|--------------------------|
+| 0   | EqIntl | Equities International    |
+| 1   | IGCr   | Investment Grade Credit   |
+| 2   | EqUS   | Equities US               |
+| 3   | HYCr   | High Yield Credit         |
+| 4   | Cash   | Cash                      |
+| 5   | GovB   | Government Bonds          |
+| 6   | RE     | Real Estate               |
+| 7   | Infra  | Infrastructure            |
 
-## How To Run
+So `10110001` includes EqIntl, EqUS, HYCr, and Infra.
 
-From the workspace root:
+## Method
 
-```bash
-cd /Users/giorgimalania/yquantum
-source venv312/bin/activate
-python yquantum-project/portfolio_qaoa.py
-```
+1. Compute Sharpe ratio within each sector, keep the best asset.
+2. Build the base QUBO: minimize `q · xᵀΣx − μᵀx`.
+3. Add optional diagonal penalties for capital charge and illiquidity.
+4. Solve the exact hard-budget problem by enumerating feasible K=4 portfolios.
+5. Compute the minimum penalty strength that preserves that exact solution.
+6. Scale the QUBO so Bloqade rotation angles are meaningful.
+7. Optimize QAOA angles exactly on the 8-qubit statevector.
+8. Sample the learned circuit through Bloqade for realistic measurement distributions.
 
-Or create a fresh environment from inside the repo:
+See `docs/technical_reference.pdf` for the full formulation.
+
+## Run it
 
 ```bash
-cd /Users/giorgimalania/yquantum/yquantum-project
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python portfolio_qaoa.py
 ```
 
-The script writes plots into `plots/` and prints:
+The script writes plots to `plots/` and prints the exact constrained optimum, the penalized-QUBO optimum per model variant, exact QAOA probabilities for p=1,2,3, and Bloqade-sampled frequencies.
 
-- the exact constrained classical optimum
-- the penalized-QUBO optimum for each model variant
-- exact QAOA probabilities for `p = 1, 2, 3`
-- Bloqade-sampled frequencies for the learned angles
+## Stack
 
-## Interpreting Bitstrings
+Python · Bloqade · PyQrack · NumPy · QAOA · QUBO formulation
 
-The qubit order is:
+## Repo layout
 
-| Bit | Label | Sector |
-|---|---|---|
-| 0 | `EqIntl` | Equities International |
-| 1 | `IGCr` | Investment Grade Credit |
-| 2 | `EqUS` | Equities US |
-| 3 | `HYCr` | High Yield Credit |
-| 4 | `Cash` | Cash |
-| 5 | `GovB` | Government Bonds |
-| 6 | `RE` | Real Estate |
-| 7 | `Infra` | Infrastructure |
+```
+portfolio_qaoa.py          # end-to-end pipeline
+requirements.txt
+notebooks/full_pipeline.py # thin wrapper around the pipeline
+data/                      # Hartford investment dataset
+docs/                      # technical reference (PDF + LaTeX)
+plots/                     # generated figures
+bloqade_tutorial.ipynb
+```
 
-So `10110001` means:
+## Next steps
 
-- include `EqIntl`
-- exclude `IGCr`
-- include `EqUS`
-- include `HYCr`
-- exclude `Cash`
-- exclude `GovB`
-- exclude `RE`
-- include `Infra`
-
-## Method Summary
-
-1. Compute Sharpe ratio within each sector and keep the best asset.
-2. Build the base QUBO:
-
-   \[
-   \min_x \; q \, x^\top \Sigma x - \mu^\top x
-   \]
-
-3. Add optional diagonal penalties for capital charge and illiquidity.
-4. Solve the exact hard-budget problem by enumerating only feasible `K = 4` portfolios.
-5. Compute the minimum penalty strength needed so the penalized QUBO preserves that exact solution.
-6. Scale the QUBO so Bloqade rotation angles are meaningful.
-7. Optimize QAOA angles exactly on the 8-qubit statevector.
-8. Sample the learned circuit through Bloqade to obtain realistic measurement distributions.
-
-## Generated Plots
-
-### Correlation Heatmap
-
-![Correlation heatmap](plots/correlation_heatmap.png)
-
-### Energy Landscape
-
-![Energy landscape](plots/energy_landscape.png)
-
-### QAOA Convergence
-
-![Loss curves](plots/loss_curves.png)
-
-## Notes
-
-- The exact optimizer is used only because this problem has 8 qubits; it gives a much cleaner training signal than shot-noisy COBYLA.
-- The sampled Bloqade section is intentionally kept after exact training so the project stays aligned with the neutral-atom hardware story.
-- If you want stricter budget preservation during QAOA itself, the next logical upgrade is a cardinality-preserving mixer instead of relying only on a soft penalty.
+The clearest upgrade is a cardinality-preserving mixer instead of relying on a soft penalty, which would keep QAOA inside the K=4 feasible set during optimization rather than correcting for leakage after sampling.
